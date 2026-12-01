@@ -1017,8 +1017,6 @@ public abstract class InputEvents implements IInputEvents {
     @Shadow
     private int rightClickDelay;
 
-    @Shadow protected abstract void startUseItem();
-
     @Unique
     private void roundabout$startUseOppositeItem() {
 
@@ -1484,7 +1482,7 @@ public abstract class InputEvents implements IInputEvents {
                                 }
                             } else {
                                 if (this.rightClickDelay == 0 && !this.player.isUsingItem() && !((StandUser)player).roundabout$getStandPowers().isPiloting()) {
-                                    startUseItem();
+                                    ((MinecraftAccessor) (Object) this).roundabout$invokeStartUseItem();
                                 }
                             }
                         }

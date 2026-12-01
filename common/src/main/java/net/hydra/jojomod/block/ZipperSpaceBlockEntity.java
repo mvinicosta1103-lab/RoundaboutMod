@@ -32,6 +32,8 @@ public class ZipperSpaceBlockEntity extends BlockEntity {
     private int overtimeChecks = 0;
     private boolean entrance = false;
     private Direction entranceFace = Direction.NORTH;
+    private boolean passThrough = false;
+    private BlockPos portalExit = null;
     private boolean returnAnimationStarted = false;
 
     public ZipperSpaceBlockEntity(BlockPos pos, BlockState state) {
@@ -43,11 +45,18 @@ public class ZipperSpaceBlockEntity extends BlockEntity {
     }
 
     public void setup(BlockState original, int ticks, boolean entrance, Direction entranceFace) {
+        setup(original, ticks, entrance, entranceFace, false, null);
+    }
+
+    public void setup(BlockState original, int ticks, boolean entrance, Direction entranceFace,
+                      boolean passThrough, BlockPos portalExit) {
         this.original = original;
         this.ticksLeft = ticks;
         this.overtimeChecks = 0;
         this.entrance = entrance;
         this.entranceFace = entranceFace;
+        this.passThrough = passThrough;
+        this.portalExit = portalExit;
         this.returnAnimationStarted = false;
         this.setChanged();
         if (this.level != null) {
@@ -78,6 +87,14 @@ public class ZipperSpaceBlockEntity extends BlockEntity {
         return entranceFace;
     }
 
+    public boolean isPassThrough() {
+        return passThrough;
+    }
+
+    public BlockPos getPortalExit() {
+        return portalExit;
+    }
+
     @Override
     public ClientboundBlockEntityDataPacket getUpdatePacket() {
         return ClientboundBlockEntityDataPacket.create(this);
@@ -98,6 +115,13 @@ public class ZipperSpaceBlockEntity extends BlockEntity {
         tag.putInt("overtime", overtimeChecks);
         tag.putBoolean("entrance", entrance);
         tag.putInt("entranceFace", entranceFace.get3DDataValue());
+        tag.putBoolean("passThrough", passThrough);
+        tag.putBoolean("hasPortalExit", portalExit != null);
+        if (portalExit != null) {
+            tag.putInt("portalExitX", portalExit.getX());
+            tag.putInt("portalExitY", portalExit.getY());
+            tag.putInt("portalExitZ", portalExit.getZ());
+        }
         tag.putBoolean("returnAnimationStarted", returnAnimationStarted);
     }
 
@@ -113,6 +137,10 @@ public class ZipperSpaceBlockEntity extends BlockEntity {
         if (tag.contains("entranceFace")) {
             entranceFace = Direction.from3DDataValue(tag.getInt("entranceFace"));
         }
+        passThrough = tag.getBoolean("passThrough");
+        portalExit = tag.getBoolean("hasPortalExit")
+                ? new BlockPos(tag.getInt("portalExitX"), tag.getInt("portalExitY"), tag.getInt("portalExitZ"))
+                : null;
         returnAnimationStarted = tag.getBoolean("returnAnimationStarted");
     }
 
@@ -155,7 +183,7 @@ public class ZipperSpaceBlockEntity extends BlockEntity {
         forceEjectOccupants(level, pos);
         if (level instanceof ServerLevel serverLevel && !toPlace.isAir()) {
             serverLevel.sendParticles(new BlockParticleOption(ParticleTypes.BLOCK, toPlace),
-                    pos.getX() + 0.5D, pos.getY() + 0.5D, pos.getZ() + 0.5D, 6, 0.3D, 0.3D, 0.3D, 0.03D);
+                    pos.getX() + 0.5D, pos.getY() + 0.5D, pos.getZ() + 0.5D, 3, 0.12D, 0.12D, 0.12D, 0.01D);
         }
         level.setBlock(pos, toPlace, 3);
     }

@@ -119,6 +119,8 @@ public abstract class StandUserEntity extends Entity implements StandUser, IStic
     @Unique private float roundabout$previousStepHeight;
     @Unique private boolean roundabout$previousZipperSwimming;
     @Unique private Pose roundabout$previousZipperPose = Pose.STANDING;
+    @Unique private int roundabout$zipperHiddenStandId = -1;
+    @Unique private boolean roundabout$zipperStandWasInvisible;
     @Unique private int roundabout$zipperDimensionTicks;
     @Unique private boolean roundabout$headlessMobNoAiSaved;
     @Unique private boolean roundabout$headlessMobPreviousNoAi;
@@ -2786,7 +2788,35 @@ public abstract class StandUserEntity extends Entity implements StandUser, IStic
 
     @Override
     public void roundabout$setInZipperDimension(boolean inside) {
-        ((LivingEntity) (Object) this).getEntityData().set(ROUNDABOUT$IN_ZIPPER_DIMENSION, inside);
+        LivingEntity owner = (LivingEntity) (Object) this;
+        boolean wasInside = roundabout$isInZipperDimension();
+        if (inside && !wasInside && owner instanceof Player) {
+            StandEntity stand = roundabout$getStand();
+            if (stand != null) {
+                roundabout$zipperHiddenStandId = stand.getId();
+                roundabout$zipperStandWasInvisible = stand.isInvisible();
+                stand.setInvisible(true);
+            }
+        }
+        owner.getEntityData().set(ROUNDABOUT$IN_ZIPPER_DIMENSION, inside);
+        if (!inside && wasInside && roundabout$zipperHiddenStandId >= 0) {
+            Entity hiddenStand = owner.level().getEntity(roundabout$zipperHiddenStandId);
+            if (hiddenStand instanceof StandEntity stand) {
+                stand.setInvisible(roundabout$zipperStandWasInvisible);
+            }
+            roundabout$zipperHiddenStandId = -1;
+            roundabout$zipperStandWasInvisible = false;
+        }
+    }
+
+    @Inject(method = "travel(Lnet/minecraft/world/phys/Vec3;)V", at = @At("HEAD"), cancellable = true)
+    private void roundabout$freezePlayerInsideZipper(Vec3 movement, CallbackInfo ci) {
+        LivingEntity entity = (LivingEntity) (Object) this;
+        if (entity instanceof Player player && roundabout$isInZipperDimension()) {
+            player.setNoGravity(true);
+            player.setDeltaMovement(Vec3.ZERO);
+            ci.cancel();
+        }
     }
 
     @ModifyVariable(method = "travel(Lnet/minecraft/world/phys/Vec3;)V", at = @At("HEAD"), argsOnly = true)
@@ -2850,11 +2880,14 @@ public abstract class StandUserEntity extends Entity implements StandUser, IStic
                 roundabout$zipperNoPhysicsApplied = true;
             }
             this.noPhysics = false;
-            if (entity instanceof Player player && !roundabout$isHidingInZipper(player)) {
+            if (entity instanceof Player player) {
                 player.setNoGravity(true);
-                player.setSwimming(true);
-                player.setPose(Pose.SWIMMING);
-                roundabout$applyZipperSwim(player);
+                player.setDeltaMovement(Vec3.ZERO);
+                if (!roundabout$isHidingInZipper(player)) {
+                    player.setSwimming(true);
+                    player.setPose(Pose.SWIMMING);
+                    roundabout$applyZipperSwim(player);
+                }
             } else {
                 this.setNoGravity(false);
             }
@@ -2939,27 +2972,9 @@ public abstract class StandUserEntity extends Entity implements StandUser, IStic
 
     @Unique
     private void roundabout$applyZipperSwim(Player player) {
-        float forward = player.zza;
-        float strafe = player.xxa;
-        float up = this.jumping ? 1.0F : 0.0F;
-        if (player.isCrouching()) up -= 1.0F;
-        float inputLength = (float) Math.sqrt(forward * forward + strafe * strafe + up * up);
-        if (inputLength > 1.0F) {
-            forward /= inputLength;
-            strafe /= inputLength;
-            up /= inputLength;
-        }
-        double yaw = Math.toRadians(player.getYRot());
-        double sin = Math.sin(yaw);
-        double cos = Math.cos(yaw);
-        Vec3 desired = new Vec3(strafe * cos - forward * sin, up, forward * cos + strafe * sin)
-                .scale(0.24D);
-        Vec3 velocity = player.getDeltaMovement();
-        Vec3 next = velocity.lerp(desired, inputLength > 0.01F ? 0.24D : 0.12D);
-        double horizontal = next.horizontalDistance();
-        if (horizontal > 0.28D) next = new Vec3(next.x * 0.28D / horizontal, next.y, next.z * 0.28D / horizontal);
-        double vertical = Mth.clamp(next.y, -0.20D, 0.20D);
-        player.setDeltaMovement(next.x, vertical, next.z);
+        this.xxa = 0.0F;
+        this.zza = 0.0F;
+        player.setDeltaMovement(Vec3.ZERO);
         if (!player.level().isClientSide()) player.hurtMarked = true;
     }
 

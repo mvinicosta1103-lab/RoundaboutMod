@@ -174,12 +174,6 @@ public class ZipperDebrisEntity extends Entity {
                 return;
             }
             if (this.level().isClientSide()) return;
-            if (this.level() instanceof ServerLevel serverLevel && this.tickCount % 8 == 0) {
-                BlockPos origin = getOrigin();
-                serverLevel.sendParticles(ParticleTypes.END_ROD, origin.getX() + 0.5D,
-                        origin.getY() + 0.35D + this.random.nextDouble() * 0.3D,
-                        origin.getZ() + 0.5D, 1, 0.03D, 0.08D, 0.03D, 0.0D);
-            }
             Vec3 fallingMotion = this.getDeltaMovement();
             this.setDeltaMovement(fallingMotion.x * 0.96D, fallingMotion.y - 0.04D, fallingMotion.z * 0.96D);
             this.move(MoverType.SELF, this.getDeltaMovement());

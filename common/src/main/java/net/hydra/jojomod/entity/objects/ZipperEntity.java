@@ -74,6 +74,7 @@ public class ZipperEntity extends Entity {
 
     private static final int OPEN_ACTION_TUNNEL = 2;
     private static final int OPEN_ACTION_SWALLOW = 3;
+    private static final int OPEN_ACTION_PASSAGE_EXIT = 4;
 
     public static final int NEUTRAL_LIFE = 400;
     public static final int HIDE_TICKS = 160;
@@ -89,6 +90,8 @@ public class ZipperEntity extends Entity {
     public static final int TUNNEL_DEPTH_FLOOR = 4;
     public static final int MAX_SWALLOWED = 3;
     private static final int MAX_CONNECTED_ZIPPERS = 64;
+    private static final int MAX_WALL_SCAN = 32;
+    private static final int DIRECT_PASSAGE_MAX_THICKNESS = 3;
 
     protected static final EntityDataAccessor<Integer> STATE = SynchedEntityData.defineId(ZipperEntity.class,
             EntityDataSerializers.INT);
@@ -115,6 +118,8 @@ public class ZipperEntity extends Entity {
     private int pendingOpenAction = 0;
     private UUID pendingCapture = null;
     private boolean retainAfterClose = false;
+    private boolean pairedPassageExit = false;
+    private BlockPos pairedSourceAnchor = null;
     private Vec3 pendingReleaseExit = null;
     private Direction pendingReleaseFace = Direction.NORTH;
     private UUID pendingReleaseOwner = null;
@@ -156,6 +161,23 @@ public class ZipperEntity extends Entity {
         zipper.latchVelocity = rideVelocity;
         zipper.setState(STATE_LATCH_ARMING);
         return zipper;
+    }
+
+    private static ZipperEntity createPassageExit(Level level, LivingEntity owner, BlockPos anchor,
+                                                  Direction face, int baseY, BlockPos sourceAnchor) {
+        ZipperEntity zipper = create(level, owner, anchor, face, baseY);
+        zipper.pairedPassageExit = true;
+        zipper.pairedSourceAnchor = sourceAnchor;
+        zipper.pendingOpenAction = OPEN_ACTION_PASSAGE_EXIT;
+        zipper.setState(STATE_OPENING);
+        return zipper;
+    }
+
+    private void openAsPassageExit(BlockPos sourceAnchor) {
+        this.pairedPassageExit = true;
+        this.pairedSourceAnchor = sourceAnchor;
+        this.pendingOpenAction = OPEN_ACTION_PASSAGE_EXIT;
+        this.setState(STATE_OPENING);
     }
 
     protected void setup(LivingEntity owner, BlockPos anchor, Direction face, int baseY, boolean mini) {
@@ -616,7 +638,7 @@ public class ZipperEntity extends Entity {
 
     /** True while this zipper is an open (or opening) passage the owner can close: not storage, not mini. */
     public boolean isOpenPortal() {
-        if (this.isRemoved() || this instanceof ZipperStorageEntity || isMini()) {
+        if (this.isRemoved() || this instanceof ZipperStorageEntity || isMini() || pairedPassageExit) {
             return false;
         }
         int state = getState();
@@ -666,6 +688,7 @@ public class ZipperEntity extends Entity {
         Vec3 hide = getHidePos();
         owner.teleportTo(hide.x, hide.y, hide.z);
         owner.setDeltaMovement(Vec3.ZERO);
+        owner.setNoGravity(true);
         owner.hurtMarked = true;
         owner.addEffect(new MobEffectInstance(MobEffects.INVISIBILITY, 40, 0, false, false, false));
         MobEffectInstance existingSpeed = owner.getEffect(MobEffects.MOVEMENT_SPEED);
@@ -736,34 +759,9 @@ public class ZipperEntity extends Entity {
     /** Applies a short, inertial slide while the owner is hidden in the zipper. */
     private void applyZipperGlide(Player owner) {
         if (this.level().isClientSide() && owner != ClientUtil.getPlayer()) return;
-
-        float inputX = owner.xxa;
-        float inputZ = owner.zza;
-        float inputLength = (float) Math.sqrt(inputX * inputX + inputZ * inputZ);
-        if (inputLength > 1.0F) {
-            inputX /= inputLength;
-            inputZ /= inputLength;
-        }
-
-        Vec3 velocity = owner.getDeltaMovement();
-        Vec3 horizontal = new Vec3(velocity.x, 0.0D, velocity.z);
-        Vec3 nextHorizontal;
-        if (inputLength > 0.01F) {
-            double yaw = Math.toRadians(owner.getYRot());
-            double sin = Math.sin(yaw);
-            double cos = Math.cos(yaw);
-            Vec3 direction = new Vec3(inputX * cos - inputZ * sin, 0.0D,
-                    inputZ * cos + inputX * sin).normalize();
-            Vec3 desired = direction.scale(0.34D);
-            nextHorizontal = horizontal.lerp(desired, 0.28D);
-        } else {
-            // Keep a little momentum after the player lets go, then ease to a stop.
-            nextHorizontal = horizontal.scale(0.78D);
-        }
-
-        double speed = nextHorizontal.horizontalDistance();
-        if (speed > 0.34D) nextHorizontal = nextHorizontal.scale(0.34D / speed);
-        owner.setDeltaMovement(nextHorizontal.x, velocity.y, nextHorizontal.z);
+        owner.xxa = 0.0F;
+        owner.zza = 0.0F;
+        owner.setDeltaMovement(Vec3.ZERO);
         if (!this.level().isClientSide()) owner.hurtMarked = true;
     }
 
@@ -916,17 +914,86 @@ public class ZipperEntity extends Entity {
         return list;
     }
 
+    private record OpeningRoute(List<BlockPos> blocks, boolean passThrough, boolean portal,
+                                BlockPos exitBlock, BlockPos farWall, Direction farFace) {}
+
+    /** A shallow wall opens physically; a thick wall links the front zipper to its far exit. */
+    private OpeningRoute computeOpeningRoute() {
+        Direction face = getFace();
+        if (face.getAxis() == Direction.Axis.Y) {
+            // A floor/ceiling unzip is an actual open column. Give every opened
+            // cell empty collision so the player can continue through the whole shaft.
+            return new OpeningRoute(computeTunnel(), true, false, null, null, face);
+        }
+
+        Direction inward = face.getOpposite();
+        List<BlockPos> wall = new ArrayList<>();
+        BlockPos clearExit = null;
+        for (int depth = 0; depth <= MAX_WALL_SCAN; depth++) {
+            BlockPos pos = anchor.relative(inward, depth);
+            if (!this.level().hasChunkAt(pos)) break;
+            BlockState state = this.level().getBlockState(pos);
+            if (depth > 0 && state.isAir()) {
+                clearExit = pos;
+                break;
+            }
+            if (!canZip(this.level(), pos)) break;
+            wall.add(pos);
+        }
+
+        if (clearExit == null || wall.isEmpty()) {
+            // Keep the classic bounded tunnel when the far wall cannot be found,
+            // but stop at the first protected block instead of tunneling around it.
+            List<BlockPos> fallback = new ArrayList<>();
+            for (BlockPos pos : computeTunnel()) {
+                if (!canZip(this.level(), pos)) break;
+                fallback.add(pos);
+            }
+            return new OpeningRoute(fallback, false, false, null, null, face);
+        }
+        BlockPos farWall = wall.get(wall.size() - 1);
+        if (wall.size() <= DIRECT_PASSAGE_MAX_THICKNESS) {
+            return new OpeningRoute(wall, true, false, null, farWall, inward);
+        }
+
+        ZipperEntity forwardExit = findForwardExit(inward);
+        if (forwardExit != null) {
+            BlockPos exit = forwardExit.getAnchor().relative(forwardExit.getFace());
+            if (this.level().getBlockState(exit).isAir()) {
+                if (forwardExit.getState() == STATE_NEUTRAL) forwardExit.openAsPassageExit(anchor);
+                return new OpeningRoute(List.of(anchor), false, true, exit, null, inward);
+            }
+        }
+        return new OpeningRoute(List.of(anchor), false, true, clearExit, farWall, inward);
+    }
+
+    private ZipperEntity findForwardExit(Direction inward) {
+        UUID owner = getOwnerUUID();
+        if (owner == null) return null;
+        for (int depth = 1; depth <= MAX_WALL_SCAN; depth++) {
+            BlockPos candidatePos = anchor.relative(inward, depth);
+            AABB search = new AABB(candidatePos).inflate(0.45D);
+            for (ZipperEntity candidate : this.level().getEntitiesOfClass(ZipperEntity.class, search,
+                    zipper -> zipper != this && !(zipper instanceof ZipperStorageEntity)
+                            && !zipper.isMini() && owner.equals(zipper.getOwnerUUID())
+                            && zipper.getFace() == inward && zipper.getAnchor().equals(candidatePos)
+                            && (zipper.getState() == STATE_NEUTRAL || zipper.getState() == STATE_TUNNEL))) {
+                return candidate;
+            }
+        }
+        return null;
+    }
+
     private List<BlockPos> computeMergedTunnel() {
         List<ZipperEntity> connected = getConnectedZippers();
         if (connected.size() <= 1) {
             return computeTunnel();
         }
 
-        // Connections affect the zipper artwork, not blocks between or around it.
-        // Each connected zipper opens only its own anchor block.
+        // Each zipper opens only its own narrow line through the wall.
         Set<BlockPos> positions = new LinkedHashSet<>();
         for (ZipperEntity zipper : connected) {
-            positions.add(zipper.getAnchor());
+            positions.addAll(zipper.computeTunnel());
         }
         return new ArrayList<>(positions);
     }
@@ -945,22 +1012,30 @@ public class ZipperEntity extends Entity {
             return;
         }
         int opened = 0;
-        for (BlockPos pos : computeMergedTunnel()) {
-            if (!canZip(serverLevel, pos)) {
-                continue;
+        Set<BlockPos> openedCells = new HashSet<>();
+        Set<BlockPos> exitSurfaces = new HashSet<>();
+        for (ZipperEntity member : getUnzipGroup()) {
+            OpeningRoute route = member.computeOpeningRoute();
+            for (BlockPos pos : route.blocks()) {
+                if (!openedCells.add(pos) || !canZip(serverLevel, pos)) continue;
+                BlockState original = serverLevel.getBlockState(pos);
+                serverLevel.setBlock(pos, ModBlocks.ZIPPER_SPACE.defaultBlockState(), 3);
+                BlockEntity be = serverLevel.getBlockEntity(pos);
+                boolean entrance = !route.passThrough()
+                        && (route.portal() ? pos.equals(member.getAnchor())
+                        : isOnEntrancePlane(pos, member.getAnchor(), member.getFace()));
+                BlockPos portalExit = route.portal() && pos.equals(member.getAnchor()) ? route.exitBlock() : null;
+                if (be instanceof ZipperSpaceBlockEntity space) {
+                    space.setup(original, TUNNEL_TICKS + CLOSE_ANIM_TICKS
+                                    - ZipperSpaceBlockEntity.RETURN_ANIMATION_TICKS,
+                            entrance, member.getFace(), route.passThrough(), portalExit);
+                }
+                opened++;
             }
-            BlockState original = serverLevel.getBlockState(pos);
-            serverLevel.sendParticles(new BlockParticleOption(ParticleTypes.BLOCK, original),
-                    pos.getX() + 0.5D, pos.getY() + 0.5D, pos.getZ() + 0.5D, 8, 0.3D, 0.3D, 0.3D, 0.05D);
-            serverLevel.setBlock(pos, ModBlocks.ZIPPER_SPACE.defaultBlockState(), 3);
-            BlockEntity be = serverLevel.getBlockEntity(pos);
-            if (be instanceof ZipperSpaceBlockEntity space) {
-
-                space.setup(original, TUNNEL_TICKS + CLOSE_ANIM_TICKS
-                                - ZipperSpaceBlockEntity.RETURN_ANIMATION_TICKS,
-                        isOnEntrancePlane(pos, anchor, getFace()), getFace());
+            if (route.farWall() != null && exitSurfaces.add(route.farWall())) {
+                serverLevel.addFreshEntity(createPassageExit(serverLevel, owner, route.farWall(),
+                        route.farFace(), route.farWall().getY(), member.getAnchor()));
             }
-            opened++;
         }
         if (opened == 0) {
             owner.displayClientMessage(Component.translatable("roundabout.zipper.nothing_to_unzip"), true);
@@ -971,7 +1046,6 @@ public class ZipperEntity extends Entity {
         setUnzipGroupState(STATE_TUNNEL, 0);
         serverLevel.playSound(null, this.blockPosition(), ModSounds.SF_ZIPPER_BREAK_EVENT,
                 SoundSource.PLAYERS, 1.2F, 0.9F);
-        sparkBurst(this.position().add(0, 1.0D, 0), 24);
     }
 
     private static boolean isOnEntrancePlane(BlockPos pos, BlockPos anchor, Direction face) {
@@ -1229,10 +1303,22 @@ public class ZipperEntity extends Entity {
         if (this.level().isClientSide()) {
             return;
         }
-        if (this.level() instanceof ServerLevel serverLevel) {
+        if (!pairedPassageExit && this.level() instanceof ServerLevel serverLevel) {
+            Set<BlockPos> sourceAnchors = new HashSet<>();
+            for (ZipperEntity member : getUnzipGroup()) sourceAnchors.add(member.getAnchor());
             for (BlockPos pos : computeMergedTunnel()) {
                 if (serverLevel.getBlockEntity(pos) instanceof ZipperSpaceBlockEntity space) {
                     space.closeSoon(CLOSE_ANIM_TICKS - ZipperSpaceBlockEntity.RETURN_ANIMATION_TICKS);
+                }
+            }
+            if (getOwnerUUID() != null) {
+                for (ZipperEntity exit : serverLevel.getEntitiesOfClass(ZipperEntity.class,
+                        new AABB(anchor).inflate(MAX_WALL_SCAN + 1.0D),
+                        candidate -> candidate != this && candidate.pairedPassageExit
+                                && getOwnerUUID().equals(candidate.getOwnerUUID())
+                                && candidate.pairedSourceAnchor != null
+                                && sourceAnchors.contains(candidate.pairedSourceAnchor))) {
+                    exit.close();
                 }
             }
         }
@@ -1273,7 +1359,7 @@ public class ZipperEntity extends Entity {
         holdSwallowed();
         tickStaggeredRelease();
         int currentState = getState();
-        if (currentState != STATE_TUNNEL && currentState != STATE_CLOSING
+        if (!pairedPassageExit && currentState != STATE_TUNNEL && currentState != STATE_CLOSING
                 && currentState != STATE_HIDING
                 && !canZipOnFace(this.level(), getAnchor(), getFace())) {
             discard();
@@ -1307,6 +1393,9 @@ public class ZipperEntity extends Entity {
                         startTunnel(owner);
                     } else if (action == OPEN_ACTION_SWALLOW) {
                         if (pendingCapture != null) swallowPendingEntity();
+                    } else if (action == OPEN_ACTION_PASSAGE_EXIT) {
+                        setState(STATE_TUNNEL);
+                        stateTicks = OPEN_ANIM_TICKS;
                     } else if (action != 0) {
                         close();
                     }
@@ -1486,7 +1575,7 @@ public class ZipperEntity extends Entity {
 
     private void tickClientParticles() {
         int state = getState();
-        boolean sparkling = state == STATE_OPENING || state == STATE_TUNNEL || state == STATE_STORAGE_OPEN
+        boolean sparkling = state == STATE_OPENING || state == STATE_STORAGE_OPEN
                 || state == STATE_LATCH_READY || state == STATE_LATCH_RIDING
                 || (state == STATE_MINING && this.tickCount >= getStateStart() + OPEN_ANIM_TICKS);
         if (!sparkling || this.tickCount % 3 != 0 || isHiddenFromLocalPlayer()) {
@@ -1524,6 +1613,10 @@ public class ZipperEntity extends Entity {
         pendingOpenAction = tag.getInt("pendingOpenAction");
         pendingCapture = tag.hasUUID("pendingCapture") ? tag.getUUID("pendingCapture") : null;
         retainAfterClose = tag.getBoolean("retainAfterClose");
+        pairedPassageExit = tag.getBoolean("pairedPassageExit");
+        pairedSourceAnchor = tag.getBoolean("hasPairedSourceAnchor")
+                ? new BlockPos(tag.getInt("pairedSourceX"), tag.getInt("pairedSourceY"),
+                tag.getInt("pairedSourceZ")) : null;
         pendingReleaseExit = tag.contains("releaseX")
                 ? new Vec3(tag.getDouble("releaseX"), tag.getDouble("releaseY"), tag.getDouble("releaseZ")) : null;
         pendingReleaseFace = Direction.from3DDataValue(tag.getInt("releaseFace"));
@@ -1568,6 +1661,13 @@ public class ZipperEntity extends Entity {
         tag.putInt("pendingOpenAction", pendingOpenAction);
         if (pendingCapture != null) tag.putUUID("pendingCapture", pendingCapture);
         tag.putBoolean("retainAfterClose", retainAfterClose);
+        tag.putBoolean("pairedPassageExit", pairedPassageExit);
+        tag.putBoolean("hasPairedSourceAnchor", pairedSourceAnchor != null);
+        if (pairedSourceAnchor != null) {
+            tag.putInt("pairedSourceX", pairedSourceAnchor.getX());
+            tag.putInt("pairedSourceY", pairedSourceAnchor.getY());
+            tag.putInt("pairedSourceZ", pairedSourceAnchor.getZ());
+        }
         if (pendingReleaseExit != null) {
             tag.putDouble("releaseX", pendingReleaseExit.x);
             tag.putDouble("releaseY", pendingReleaseExit.y);

@@ -47,9 +47,12 @@ public class ZipperDebrisRenderer extends EntityRenderer<ZipperDebrisEntity> {
             poseStack.scale(0.4F, 0.4F, 0.4F);
         }
         poseStack.translate(-0.5D, entity.isSplitPiece() ? 0.0D : -0.5D, -0.5D);
-        Minecraft.getInstance().getBlockRenderer().renderSingleBlock(state, poseStack, buffer, light,
-                OverlayTexture.NO_OVERLAY);
-        if (entity.isSplitPiece() && entity.isReturning()) {
+        if (!entity.isSplitPiece()) {
+            Minecraft.getInstance().getBlockRenderer().renderSingleBlock(state, poseStack, buffer, light,
+                    OverlayTexture.NO_OVERLAY);
+        } else if (entity.isReturning()) {
+            // Only the zipper seam returns. The block halves remain visually absent,
+            // avoiding stretched textures and keeping the open tunnel unobstructed.
             renderZipperHalf(entity, poseStack, buffer, light);
         }
         poseStack.popPose();

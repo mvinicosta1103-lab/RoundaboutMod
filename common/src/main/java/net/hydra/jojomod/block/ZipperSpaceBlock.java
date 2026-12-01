@@ -81,6 +81,14 @@ public class ZipperSpaceBlock extends BaseEntityBlock {
 
     @Override
     public VoxelShape getCollisionShape(BlockState state, BlockGetter getter, BlockPos pos, CollisionContext context) {
+        if (context instanceof EntityCollisionContext entityContext
+                && entityContext.getEntity() instanceof StandEntity) {
+            BlockState original = getOriginal(getter, pos);
+            return original == null ? Shapes.block() : original.getCollisionShape(getter, pos, context);
+        }
+        if (getter.getBlockEntity(pos) instanceof ZipperSpaceBlockEntity space && space.isPassThrough()) {
+            return Shapes.empty();
+        }
         if (isInsideZipper(context)) return Shapes.empty();
         if (context instanceof EntityCollisionContext entityContext
                 && entityContext.getEntity() instanceof Player player
@@ -114,6 +122,31 @@ public class ZipperSpaceBlock extends BaseEntityBlock {
             }
             return;
         }
+        if (level instanceof net.minecraft.server.level.ServerLevel serverLevel
+                && level.getBlockEntity(pos) instanceof ZipperSpaceBlockEntity portal
+                && portal.getPortalExit() != null && crossedIntoPortal(entity, pos, portal.getEntranceFace())) {
+            BlockPos exit = portal.getPortalExit();
+            Vec3 destination = new Vec3(exit.getX() + 0.5D, exit.getY(), exit.getZ() + 0.5D);
+            boolean clear = false;
+            for (int up = 0; up <= 3; up++) {
+                Vec3 candidate = destination.add(0.0D, up, 0.0D);
+                AABB candidateBox = entity.getBoundingBox().move(candidate.subtract(entity.position()));
+                if (serverLevel.noCollision(entity, candidateBox)) {
+                    destination = candidate;
+                    clear = true;
+                    break;
+                }
+            }
+            if (clear) {
+                entity.teleportTo(destination.x, destination.y, destination.z);
+                entity.setDeltaMovement(Vec3.ZERO);
+                entity.hurtMarked = true;
+                if (entity instanceof IStickyFingersDismemberment zipperState) {
+                    zipperState.roundabout$setInZipperDimension(false);
+                }
+                return;
+            }
+        }
         if (!(entity instanceof Player player)
                 || !(entity instanceof IStickyFingersDismemberment zipperState)
                 || !(level.getBlockEntity(pos) instanceof ZipperSpaceBlockEntity space)
@@ -133,6 +166,15 @@ public class ZipperSpaceBlock extends BaseEntityBlock {
         } else if (movementAlongFace < -0.01D && previousSide > 0.0D && currentSide <= 0.0D) {
             zipperState.roundabout$setInZipperDimension(true);
         }
+    }
+
+    private static boolean crossedIntoPortal(Entity entity, BlockPos pos, Direction face) {
+        double alongFace = entity.getDeltaMovement().x * face.getStepX()
+                + entity.getDeltaMovement().y * face.getStepY()
+                + entity.getDeltaMovement().z * face.getStepZ();
+        double currentSide = signedDistanceFromPortalCenter(entity, pos, face, false);
+        double previousSide = signedDistanceFromPortalCenter(entity, pos, face, true);
+        return alongFace < -0.01D && previousSide > 0.0D && currentSide <= 0.0D;
     }
 
     private static boolean isInsideZipper(CollisionContext context) {
