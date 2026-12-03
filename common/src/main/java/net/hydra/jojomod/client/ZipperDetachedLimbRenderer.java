@@ -51,8 +51,13 @@ public final class ZipperDetachedLimbRenderer {
         for (int i = 0; i < parts.length && i < names.length; i++) {
             ModelPart part = parts[i];
             String name = names[i];
-            if (part == null || name == null || !isPhysicalPart(name) || entityLimbs.containsKey(name)) continue;
+            if (part == null || name == null || !isPhysicalPart(name)) continue;
             int limbMask = partMaskForName(normalize(name));
+            if (limbMask == 0) continue;
+            // Model renderers expose the same body part under several names (for example
+            // rightArm/rightSleeve or head/hat). Keep one physical piece per actual limb.
+            String limbKey = canonicalLimbName(limbMask);
+            if (entityLimbs.containsKey(limbKey)) continue;
             int stillMissing = PowersStickyFingers.getClientDismembermentMask(entity);
             if ((stillMissing & limbMask) == 0) continue;
             int consumedMask = CONSUMED_LIMBS.getOrDefault(entity.getId(), 0);
@@ -61,18 +66,21 @@ public final class ZipperDetachedLimbRenderer {
             else CONSUMED_LIMBS.put(entity.getId(), consumedMask);
             if ((consumedMask & limbMask) != 0) continue;
 
-            double side = name.contains("left") ? -1.0D : name.contains("right") ? 1.0D : 0.0D;
-            double forwardSpacing = isHead(name) ? -0.30D : isArm(name) ? -0.18D : 0.18D;
-            float startHeight = Math.max(0.18F, entity.getBbHeight() * (isHead(name) ? 0.88F : isArm(name) ? 0.60F : 0.28F));
+            double side = limbKey.startsWith("left") ? -1.0D : limbKey.startsWith("right") ? 1.0D : 0.0D;
+            double forwardSpacing = limbKey.equals("head") ? -0.30D
+                    : limbKey.equals("torso") ? 0.0D : isArm(limbKey) ? -0.18D : 0.18D;
+            float startHeight = Math.max(0.18F, entity.getBbHeight()
+                    * (limbKey.equals("head") ? 0.88F : limbKey.equals("torso") ? 0.52F
+                    : isArm(limbKey) ? 0.60F : 0.28F));
             Vec3 origin = entity.position().add(right.scale(side * 0.10D)).add(forward.scale(forwardSpacing * 0.25D));
             Vec3 start = origin.add(0.0D, startHeight, 0.0D);
-            int seed = entity.getId() * 37 + name.hashCode();
+            int seed = entity.getId() * 37 + limbKey.hashCode();
             java.util.Random random = new java.util.Random(seed);
             Vec3 initialVelocity = right.scale(side * (0.05D + random.nextDouble() * 0.07D))
                     .add(forward.scale((random.nextDouble() - 0.5D) * 0.12D))
                     .add(0.0D, 0.12D + random.nextDouble() * 0.08D, 0.0D);
             ModelPart detachedCopy = copyPart(part);
-            entityLimbs.put(name, new DroppedLimb(level, entity.getUUID(), entity.getId(), name,
+            entityLimbs.put(limbKey, new DroppedLimb(level, entity.getUUID(), entity.getId(), limbKey,
                     detachedCopy, skin, start, initialVelocity, entity.getYRot(),
                     Math.floorMod(seed, 360), (float) (random.nextDouble() * 20.0D - 10.0D),
                     (float) (random.nextDouble() * 20.0D - 10.0D), level.getGameTime()));
@@ -105,6 +113,13 @@ public final class ZipperDetachedLimbRenderer {
             while (limbIterator.hasNext()) {
                 DroppedLimb limb = limbIterator.next().getValue();
                 if (limb.level() != level) {
+                    limbIterator.remove();
+                    continue;
+                }
+                int missingMask = PowersStickyFingers.getClientDismembermentMask(living);
+                if ((partMaskForName(normalize(limb.name())) & missingMask) == 0) {
+                    // A temporary disassembly restored this part. Discard its old visual
+                    // instead of leaving a second copy beside the reassembled player.
                     limbIterator.remove();
                     continue;
                 }
@@ -319,10 +334,16 @@ public final class ZipperDetachedLimbRenderer {
             while (partIterator.hasNext()) {
                 Map.Entry<Integer, GraftedLimb> graft = partIterator.next();
                 int bit = graft.getKey();
-                if (living instanceof net.hydra.jojomod.access.IStickyFingersDismemberment state
-                        && (state.roundabout$getStickyFingersGraftMask() & bit) == 0) {
-                    partIterator.remove();
-                    continue;
+                if (living instanceof net.hydra.jojomod.access.IStickyFingersDismemberment state) {
+                    if ((state.roundabout$getStickyFingersDismemberment() & bit) != 0) {
+                        // Self Unzip temporarily hides grafts during Block + X. Keep the
+                        // cached graft source so it can render again after reassembly.
+                        continue;
+                    }
+                    if ((state.roundabout$getStickyFingersGraftMask() & bit) == 0) {
+                        partIterator.remove();
+                        continue;
+                    }
                 }
                 DroppedLimb source = graft.getValue().source();
                 if (source.level() != level) {
@@ -381,11 +402,13 @@ public final class ZipperDetachedLimbRenderer {
             animation = new ZipAnimation(animation.mask(), start, gameTime);
             entry.setValue(animation);
             int mask = animation.mask();
-            for (int bit = 1; bit <= 16; bit <<= 1) {
+            for (int bit = 1; bit <= PowersStickyFingers.ZIPPER_PART_TORSO; bit <<= 1) {
                 if ((mask & bit) == 0) continue;
-                double side = (bit == PowersStickyFingers.ZIPPER_PART_LEFT_ARM
+                double side = bit == PowersStickyFingers.ZIPPER_PART_TORSO ? 0.0D
+                        : (bit == PowersStickyFingers.ZIPPER_PART_LEFT_ARM
                         || bit == PowersStickyFingers.ZIPPER_PART_LEFT_LEG) ? 1.0D : -1.0D;
                 double height = bit == PowersStickyFingers.ZIPPER_PART_HEAD ? living.getBbHeight() * 0.82D
+                        : bit == PowersStickyFingers.ZIPPER_PART_TORSO ? living.getBbHeight() * 0.52D
                         : (bit & (PowersStickyFingers.ZIPPER_PART_LEFT_ARM
                         | PowersStickyFingers.ZIPPER_PART_RIGHT_ARM)) != 0 ? living.getBbHeight() * 0.62D
                         : living.getBbHeight() * 0.30D;
@@ -404,6 +427,16 @@ public final class ZipperDetachedLimbRenderer {
         private ZipAnimation(int mask, long startTick) { this(mask, startTick, Long.MIN_VALUE); }
     }
 
+    private static String canonicalLimbName(int limbMask) {
+        if ((limbMask & PowersStickyFingers.ZIPPER_PART_HEAD) != 0) return "head";
+        if ((limbMask & PowersStickyFingers.ZIPPER_PART_TORSO) != 0) return "torso";
+        if ((limbMask & PowersStickyFingers.ZIPPER_PART_LEFT_ARM) != 0) return "leftarm";
+        if ((limbMask & PowersStickyFingers.ZIPPER_PART_RIGHT_ARM) != 0) return "rightarm";
+        if ((limbMask & PowersStickyFingers.ZIPPER_PART_LEFT_LEG) != 0) return "leftleg";
+        if ((limbMask & PowersStickyFingers.ZIPPER_PART_RIGHT_LEG) != 0) return "rightleg";
+        return "";
+    }
+
     public static void consume(int entityId, int partMask) {
         Map<String, DroppedLimb> limbs = DROPPED_LIMBS.get(entityId);
         if (limbs != null) {
@@ -415,6 +448,7 @@ public final class ZipperDetachedLimbRenderer {
 
     private static int partMaskForName(String part) {
         if (isHead(part)) return PowersStickyFingers.ZIPPER_PART_HEAD;
+        if (isTorso(part)) return PowersStickyFingers.ZIPPER_PART_TORSO;
         boolean left = part.contains("left");
         boolean right = part.contains("right");
         if (isArm(part)) {
@@ -450,11 +484,15 @@ public final class ZipperDetachedLimbRenderer {
     private static boolean isPhysicalPart(String name) {
         String part = normalize(name);
         if (part.contains("jacket")) return false;
-        return isHead(part) || isArm(part) || isLeg(part);
+        return isHead(part) || isTorso(part) || isArm(part) || isLeg(part);
     }
 
     private static boolean isHead(String part) {
         return part.equals("head") || part.equals("skull") || part.equals("hat") || part.contains("headwear");
+    }
+
+    private static boolean isTorso(String part) {
+        return part.equals("body") || part.equals("torso") || part.equals("chest");
     }
 
     private static boolean isArm(String part) {

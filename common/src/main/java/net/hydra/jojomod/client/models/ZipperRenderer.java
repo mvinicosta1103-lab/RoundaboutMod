@@ -11,18 +11,19 @@ import net.minecraft.client.renderer.culling.Frustum;
 import net.minecraft.client.renderer.entity.EntityRenderer;
 import net.minecraft.client.renderer.entity.EntityRendererProvider;
 import net.minecraft.client.renderer.texture.OverlayTexture;
+import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.util.Mth;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.phys.AABB;
+import net.minecraft.world.phys.Vec3;
 import org.joml.Matrix3f;
 import org.joml.Matrix4f;
 
 import java.util.HashSet;
 import java.util.ArrayList;
-import java.util.Comparator;
 import java.util.List;
 import java.util.Set;
 
@@ -69,7 +70,7 @@ public class ZipperRenderer extends EntityRenderer<ZipperEntity> {
         // Build the group's bounds and range from every member before culling the whole path.
         AABB groupBounds = entity.getBoundingBox();
         boolean anyMemberInRange = entity.shouldRender(cameraX, cameraY, cameraZ);
-        for (ZipperEntity member : entity.getConnectedZippers()) {
+        for (ZipperEntity member : entity.getConnectedZippersOnSameFace()) {
             groupBounds = groupBounds.minmax(member.getBoundingBox());
             anyMemberInRange |= member.shouldRender(cameraX, cameraY, cameraZ);
         }
@@ -137,6 +138,7 @@ public class ZipperRenderer extends EntityRenderer<ZipperEntity> {
             float angle = (float) Math.toDegrees(Math.atan2(face.getStepX(), face.getStepZ()));
             poseStack.mulPose(Axis.YP.rotationDegrees(angle));
         }
+        renderCrossFaceLinks(entity, state, age, open, poseStack, buffer, light);
         int dimensionFrame = ((int) ((entity.tickCount + partialTicks) / 2.0F)) % DIMENSION_FRAME_COUNT;
         if (flat) {
             List<ZipperEntity.ZipperPathCell> path = entity.getMergedFloorPath();
@@ -255,45 +257,42 @@ public class ZipperRenderer extends EntityRenderer<ZipperEntity> {
     private static void renderFloorPath(List<ZipperEntity.ZipperPathCell> path, float open, int state,
                                         float closeAge, int tick, float partialTicks, int light,
                                         PoseStack poseStack, MultiBufferSource buffers) {
-        List<PathEdge> edges = new ArrayList<>();
         Set<ZipperEntity.ZipperPathCell> cells = new HashSet<>(path);
-        int[][] directions = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
-        for (ZipperEntity.ZipperPathCell cell : cells) {
-            for (int[] direction : directions) {
-                ZipperEntity.ZipperPathCell neighbor = new ZipperEntity.ZipperPathCell(
+        List<ZipperEntity.ZipperPathCell> ordered = new ArrayList<>(cells);
+        ordered.sort(ZipperRenderer::comparePathCells);
+
+        // Keep one tile centered on every zipper's own anchor block. Neighbor links
+        // only determine the tile direction; they must never merge/recenter the art.
+        for (int index = 0; index < ordered.size(); index++) {
+            ZipperEntity.ZipperPathCell cell = ordered.get(index);
+            ZipperEntity.ZipperPathCell neighbor = null;
+            for (int[] direction : new int[][]{{1, 0}, {-1, 0}, {0, 1}, {0, -1}}) {
+                ZipperEntity.ZipperPathCell candidate = new ZipperEntity.ZipperPathCell(
                         cell.u() + direction[0], cell.v() + direction[1]);
-                if (cells.contains(neighbor) && comparePathCells(cell, neighbor) < 0) {
-                    edges.add(new PathEdge(cell, neighbor));
+                if (cells.contains(candidate) && (neighbor == null
+                        || comparePathCells(candidate, neighbor) < 0)) {
+                    neighbor = candidate;
                 }
             }
-        }
-        // Close outward from the zipper that was activated, so branches and loops retract in waves.
-        edges.sort(Comparator
-                .comparingDouble((PathEdge edge) -> edge.distanceFromOrigin())
-                .thenComparing(edge -> edge.first(), ZipperRenderer::comparePathCells)
-                .thenComparing(edge -> edge.second(), ZipperRenderer::comparePathCells));
 
-        for (int index = 0; index < edges.size(); index++) {
-            PathEdge edge = edges.get(index);
-            float edgeOpen = closeAge < 0.0F ? open : closingSegmentOpen(closeAge, index, edges.size());
-            float dx = edge.second().u() - edge.first().u();
-            float dy = edge.second().v() - edge.first().v();
-            float angle = (float) Math.toDegrees(Math.atan2(-dx, dy));
+            float tileOpen = closeAge < 0.0F ? open : closingSegmentOpen(closeAge, index, ordered.size());
+            float angle = neighbor == null ? 0.0F
+                    : (float) Math.toDegrees(Math.atan2(-(neighbor.u() - cell.u()), neighbor.v() - cell.v()));
             ZipperSpriteAtlas.Sprite sprite;
             int spriteFrame;
             if (closeAge >= 0.0F) {
                 sprite = ZipperSpriteAtlas.UNZIP_CLOSE;
-                spriteFrame = ZipperSpriteAtlas.frameAtProgress(1.0F - edgeOpen, sprite);
+                spriteFrame = ZipperSpriteAtlas.frameAtProgress(1.0F - tileOpen, sprite);
             } else if (state == ZipperEntity.STATE_TUNNEL) {
                 sprite = ZipperSpriteAtlas.DIMENSION_LOOP;
                 spriteFrame = ZipperSpriteAtlas.loopFrame(tick + index, partialTicks, sprite, 2);
             } else {
                 sprite = ZipperSpriteAtlas.UNZIP_OPEN;
-                spriteFrame = ZipperSpriteAtlas.frameAtProgress(edgeOpen, sprite);
+                spriteFrame = ZipperSpriteAtlas.frameAtProgress(tileOpen, sprite);
             }
+
             poseStack.pushPose();
-            poseStack.translate((edge.first().u() + edge.second().u()) * 0.5F,
-                    (edge.first().v() + edge.second().v()) * 0.5F, 0.0F);
+            poseStack.translate(cell.u(), cell.v(), 0.0F);
             poseStack.mulPose(Axis.ZP.rotationDegrees(angle));
             if (closeAge < 0.0F && state == ZipperEntity.STATE_TUNNEL) {
                 ZipperSpriteAtlas.Sprite dimension = ZipperSpriteAtlas.DIMENSION_LOOP;
@@ -306,12 +305,58 @@ public class ZipperRenderer extends EntityRenderer<ZipperEntity> {
                 VertexConsumer zipperConsumer = ZipperSpriteAtlas.buffer(buffers, sprite);
                 ZipperSpriteAtlas.draw(zipperConsumer, poseStack.last(), sprite, spriteFrame,
                         -1.0F / 6.0F, -0.5F, 1.0F / 6.0F, 0.5F, 0.03F, light);
-                poseStack.popPose();
-                continue;
+            } else {
+                VertexConsumer consumer = ZipperSpriteAtlas.buffer(buffers, sprite);
+                ZipperSpriteAtlas.draw(consumer, poseStack.last(), sprite, spriteFrame,
+                        -1.0F / 6.0F, -0.5F, 1.0F / 6.0F, 0.5F, 0.025F, light);
             }
+            poseStack.popPose();
+        }
+    }
+
+    /** Draws a short continuation on each face where a zipper wraps onto a corner. */
+    private static void renderCrossFaceLinks(ZipperEntity entity, int state, float age, float open,
+                                             PoseStack poseStack, MultiBufferSource buffers, int light) {
+        Direction face = entity.getFace();
+        Vec3 normal = new Vec3(face.getStepX(), face.getStepY(), face.getStepZ());
+        ZipperSpriteAtlas.Sprite sprite = state == ZipperEntity.STATE_CLOSING
+                ? ZipperSpriteAtlas.UNZIP_CLOSE : ZipperSpriteAtlas.UNZIP_OPEN;
+        int frame = state == ZipperEntity.STATE_CLOSING
+                ? ZipperSpriteAtlas.frameAtProgress(Mth.clamp(age / ZipperEntity.CLOSE_ANIM_TICKS,
+                        0.0F, 1.0F), sprite)
+                : ZipperSpriteAtlas.frameAtProgress(open, sprite);
+
+        for (ZipperEntity neighbor : entity.getConnectedZippers()) {
+            Direction otherFace = neighbor.getFace();
+            if (otherFace.getAxis() == face.getAxis()) continue;
+            BlockPos a = entity.getAnchor();
+            BlockPos b = neighbor.getAnchor();
+            int maxBlockDelta = Math.max(Math.max(Math.abs(a.getX() - b.getX()),
+                    Math.abs(a.getY() - b.getY())), Math.abs(a.getZ() - b.getZ()));
+            if (maxBlockDelta > 1) continue;
+
+            Vec3 between = neighbor.computeSurfacePos().subtract(entity.computeSurfacePos());
+            Vec3 planar = between.subtract(normal.scale(between.dot(normal)));
+            double localX;
+            double localY;
+            if (face.getAxis() == Direction.Axis.Y) {
+                localX = planar.x;
+                localY = planar.z * (face == Direction.UP ? -1.0D : 1.0D);
+            } else {
+                Direction tangent = face.getCounterClockWise();
+                localX = planar.x * tangent.getStepX() + planar.z * tangent.getStepZ();
+                localY = planar.y;
+            }
+            double length = Math.sqrt(localX * localX + localY * localY);
+            if (length < 0.08D || length > 1.1D) continue;
+
+            poseStack.pushPose();
+            poseStack.translate(localX * 0.5D, localY * 0.5D, 0.035D);
+            poseStack.mulPose(Axis.ZP.rotationDegrees((float) Math.toDegrees(Math.atan2(-localX, localY))));
+            float halfLength = (float) length * 0.5F;
             VertexConsumer consumer = ZipperSpriteAtlas.buffer(buffers, sprite);
-            ZipperSpriteAtlas.draw(consumer, poseStack.last(), sprite, spriteFrame,
-                    -1.0F / 6.0F, -0.5F, 1.0F / 6.0F, 0.5F, 0.025F, light);
+            ZipperSpriteAtlas.draw(consumer, poseStack.last(), sprite, frame,
+                    -0.055F, -halfLength, 0.055F, halfLength, 0.0F, light);
             poseStack.popPose();
         }
     }
@@ -323,14 +368,6 @@ public class ZipperRenderer extends EntityRenderer<ZipperEntity> {
         float slot = age / ZipperEntity.CLOSE_ANIM_TICKS * count - index;
         float amount = 1.0F - Mth.clamp(slot, 0.0F, 1.0F);
         return amount * amount * (3.0F - 2.0F * amount);
-    }
-
-    private record PathEdge(ZipperEntity.ZipperPathCell first, ZipperEntity.ZipperPathCell second) {
-        private double distanceFromOrigin() {
-            double midpointU = (first.u() + second.u()) * 0.5D;
-            double midpointV = (first.v() + second.v()) * 0.5D;
-            return midpointU * midpointU + midpointV * midpointV;
-        }
     }
 
     private record SpriteFrame(ZipperSpriteAtlas.Sprite sprite, int frame) {}

@@ -183,6 +183,11 @@ public abstract class ZLivingEntityRenderer<T extends LivingEntity, M extends En
                 && (name.equals("head") || name.contains("headwear") || name.equals("hat") || name.equals("skull"))) {
             return true;
         }
+        if ((mask & PowersStickyFingers.ZIPPER_PART_TORSO) != 0
+                && (name.equals("body") || name.equals("torso") || name.equals("chest")
+                || name.equals("jacket"))) {
+            return true;
+        }
         boolean left = name.startsWith("left") || name.contains("left");
         boolean right = name.startsWith("right") || name.contains("right");
         if (!left && !right) return false;

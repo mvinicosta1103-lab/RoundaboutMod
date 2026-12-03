@@ -75,6 +75,7 @@ public class PowersStickyFingers extends NewPunchingStand {
             ModSounds.SF_HIT_3_EVENT, ModSounds.SF_HIT_4_EVENT
     };
     private int stickyBarrageHitIndex;
+    private boolean stickySneakClickHitApplied;
 
     public PowersStickyFingers(LivingEntity self) {
         super(self);
@@ -114,17 +115,31 @@ public class PowersStickyFingers extends NewPunchingStand {
     public SoundEvent getSoundFromByte(byte soundChoice) {
         if (soundChoice == SoundIndex.SUMMON_SOUND) {
             return ModSounds.SF_SUMMON_EVENT;
+        } else if (soundChoice == SoundIndex.BARRAGE_CRY_SOUND) {
+            return ModSounds.SF_BRUNO_ARI_EVENT;
         }
         return super.getSoundFromByte(soundChoice);
     }
 
     @Override
+    public byte chooseBarrageSound() {
+        return SoundIndex.BARRAGE_CRY_SOUND;
+    }
+
+    @Override
+    public byte getSoundCancelingGroupByte(byte soundChoice) {
+        if (soundChoice == SoundIndex.BARRAGE_CRY_SOUND) {
+            return SoundIndex.BARRAGE_SOUND_GROUP;
+        }
+        return super.getSoundCancelingGroupByte(soundChoice);
+    }
+
+    @Override
     public void playBarrageCrySound() {
         stickyBarrageHitIndex = 0;
-        if (!this.self.level().isClientSide()) {
-            this.self.level().playSound(null, this.self.blockPosition(), ModSounds.SF_BRUNO_ARI_EVENT,
-                    SoundSource.PLAYERS, 1.0F, 1.0F);
-        }
+        // Route through the stand sound packet so the barrage sound group can
+        // stop this voice immediately when the barrage is interrupted.
+        super.playBarrageCrySound();
     }
 
     @Override
@@ -139,6 +154,63 @@ public class PowersStickyFingers extends NewPunchingStand {
 
     private boolean isStickyBarrageActive() {
         return barrageTimer > 0 || forcedUnzipTargetId != -1 || this.getActivePower() == PowerIndex.BARRAGE;
+    }
+
+    @Override
+    public void playBarrageNoise(int hitNumber, Entity entity) {
+        // NewPunchingStand normally uses the mod-wide generic hit sound here.
+        // Sticky Fingers has its own four-hit sequence for every barrage punch.
+        playStickyBarrageHit(this.self.getX(), this.self.getY() + this.self.getBbHeight() * 0.5D,
+                this.self.getZ());
+    }
+
+    @Override
+    public void playKickBarrageNoise(int hitNumber, Entity entity) {
+        playStickyBarrageHit(this.self.getX(), this.self.getY() + this.self.getBbHeight() * 0.5D,
+                this.self.getZ());
+    }
+
+    @Override
+    public void playBarrageEndNoise(float mod, Entity entity) {
+        playStickyHeavyHit(this.self.getX(), this.self.getY() + this.self.getBbHeight() * 0.5D,
+                this.self.getZ());
+    }
+
+    @Override
+    public boolean tryPower(int move, boolean forced) {
+        if (selfDisassembled && move != ZIPPER_SELF_DISASSEMBLE) {
+            finishSelfDisassembly();
+            if (this.self.level().isClientSide()) tryPowerPacket(ZIPPER_SELF_DISASSEMBLE);
+            return false;
+        }
+        boolean leavingBarrage = isBarrageAttacking()
+                || getActivePower() == PowerIndex.BARRAGE_CHARGE
+                || getActivePower() == PowerIndex.BARRAGE_CHARGE_2
+                || getActivePower() == PowerIndex.BARRAGE_2
+                || getActivePower() == SNEAK_ZIPPER_BARRAGE;
+        boolean continuingBarrage = move == PowerIndex.BARRAGE
+                || move == PowerIndex.BARRAGE_CHARGE
+                || move == PowerIndex.BARRAGE_CHARGE_2
+                || move == PowerIndex.BARRAGE_2
+                || move == SNEAK_ZIPPER_BARRAGE;
+        if (leavingBarrage && !continuingBarrage && !this.self.level().isClientSide()) {
+            stopSoundsIfNearby(SoundIndex.BARRAGE_SOUND_GROUP, 100, false);
+        }
+        return super.tryPower(move, forced);
+    }
+
+    @Override
+    public boolean setPowerNone() {
+        boolean stoppingBarrage = isBarrageAttacking()
+                || getActivePower() == PowerIndex.BARRAGE_CHARGE
+                || getActivePower() == PowerIndex.BARRAGE_CHARGE_2
+                || getActivePower() == PowerIndex.BARRAGE_2
+                || getActivePower() == SNEAK_ZIPPER_BARRAGE;
+        if (stoppingBarrage && !this.self.level().isClientSide()) {
+            stopSoundsIfNearby(SoundIndex.BARRAGE_SOUND_GROUP, 100, false);
+        }
+        if (getActivePower() == SNEAK_ZIPPER_BARRAGE) sneakBarrageTicks = 0;
+        return super.setPowerNone();
     }
 
     private SoundEvent nextStickyBarrageHit() {
@@ -192,6 +264,11 @@ public class PowersStickyFingers extends NewPunchingStand {
 
     @Override
     public void powerActivate(PowerContext context) {
+        if (selfDisassembled) {
+            finishSelfDisassembly();
+            if (this.self.level().isClientSide()) tryPowerPacket(ZIPPER_SELF_DISASSEMBLE);
+            return;
+        }
         switch (context) {
             case SKILL_1_NORMAL -> {
                 unzipClient();
@@ -203,9 +280,15 @@ public class PowersStickyFingers extends NewPunchingStand {
                 storeClient();
             }
 
-            case SKILL_2_NORMAL -> primeFistClient();
+            case SKILL_2_NORMAL -> {
+                if (fistPrimed) firePrimedFistClient(true);
+                else primeFistClient();
+            }
             case SKILL_2_CROUCH -> releaseZippersClient();
             case SKILL_2_GUARD -> {
+                startSelfDisassemblyClient();
+            }
+            case SKILL_2_CROUCH_GUARD -> {
                 if (this.self.level().isClientSide()) ClientUtil.openStickyFingersAutoUnzipScreen();
             }
 
@@ -213,11 +296,9 @@ public class PowersStickyFingers extends NewPunchingStand {
                 if (hasLatchedFist()) grappleClient();
                 else dashOrVaultClient();
             }
-            case SKILL_3_CROUCH -> {
-                if (this.self.onGround()) latchZipperClient();
-                else dashOrVaultClient();
-            }
-            case SKILL_3_GUARD, SKILL_3_CROUCH_GUARD -> toggleZipMarksClient();
+            case SKILL_3_CROUCH -> latchZipperClient();
+            case SKILL_3_GUARD -> primeFistClient();
+            case SKILL_3_CROUCH_GUARD -> toggleZipMarksClient();
 
             case SKILL_4_NORMAL -> {
                 guillotineClient();
@@ -320,7 +401,6 @@ public class PowersStickyFingers extends NewPunchingStand {
         BlockPos anchor = blockHit.getBlockPos();
         Direction face = blockHit.getDirection();
         if (!ZipperEntity.canZipOnFace(level, anchor, face)) {
-            message("roundabout.zipper.invalid_surface");
             return;
         }
         BlockPos front = anchor.relative(face);
@@ -396,12 +476,6 @@ public class PowersStickyFingers extends NewPunchingStand {
         return damage;
     }
 
-    private void message(String key) {
-        if (this.self instanceof Player player) {
-            player.displayClientMessage(Component.translatable(key), true);
-        }
-    }
-
     public static final int TAG_DURATION = 600;
     public static final int TAG_MAX_LEVEL = 3;
     private static final int BARRAGE_TAG_INTERVAL_TICKS = 8;
@@ -411,6 +485,7 @@ public class PowersStickyFingers extends NewPunchingStand {
     public static final int ZIPPER_PART_RIGHT_ARM = 4;
     public static final int ZIPPER_PART_LEFT_LEG = 8;
     public static final int ZIPPER_PART_RIGHT_LEG = 16;
+    public static final int ZIPPER_PART_TORSO = 32;
     public static final byte ZIPPER_UNZIP_PART = PowerIndex.POWER_4_SNEAK;
     public static final byte ZIPPER_PICKUP_DROPPED_LIMB = PowerIndex.POWER_4_SNEAK_EXTRA;
     private static final int ZIPPER_PART_DURATION = 100;
@@ -424,6 +499,13 @@ public class PowersStickyFingers extends NewPunchingStand {
 
     private final Map<UUID, long[]> tags = new HashMap<>();
     private final Map<UUID, Long> barrageTagNextTick = new HashMap<>();
+    private final Map<UUID, DazedMob> sneakBarrageDazedMobs = new HashMap<>();
+
+    private record DazedMob(int entityId, boolean hadNoAi, long restoreAt) {}
+
+    private static final byte SNEAK_ZIPPER_BARRAGE = 105;
+    private static final int SNEAK_BARRAGE_WINDUP_TICKS = 4;
+    private static final int SNEAK_BARRAGE_DAZE_TICKS = 30;
     private boolean zipperUseButtonWasDown;
     private static final Map<UUID, Long> STOLEN_LIMB_LOCKS = new ConcurrentHashMap<>();
 
@@ -581,21 +663,34 @@ public class PowersStickyFingers extends NewPunchingStand {
                 || !(this.self instanceof IStickyFingersDismemberment state)
                 || Integer.bitCount(partMask) != 1 || (partMask & limbParts) != partMask) return;
 
-        int oldMask = state.roundabout$getStickyFingersDismemberment();
-        if ((oldMask & partMask) != 0) return;
-        state.roundabout$setStickyFingersDismemberment(oldMask | partMask);
-        int graftMask = state.roundabout$getStickyFingersGraftMask() & ~partMask;
-        state.roundabout$setStickyFingersGraftMask(graftMask);
-        setGraftOrigins(state, graftMask, state.roundabout$getStickyFingersGraftData());
+        dismemberSelfParts(state, partMask, false);
+    }
 
+    /** Shares the actual limb-loss path between Self Unzip and Block + X. */
+    private void dismemberSelfParts(IStickyFingersDismemberment state, int requestedParts,
+                                    boolean preserveGraftsWhileTemporary) {
+        int allParts = ZIPPER_PART_HEAD | ZIPPER_PART_LEFT_ARM | ZIPPER_PART_RIGHT_ARM
+                | ZIPPER_PART_LEFT_LEG | ZIPPER_PART_RIGHT_LEG | ZIPPER_PART_TORSO;
+        int oldMask = state.roundabout$getStickyFingersDismemberment();
+        int addedParts = requestedParts & allParts & ~oldMask;
+        if (addedParts == 0) return;
+
+        state.roundabout$setStickyFingersDismemberment(oldMask | addedParts);
+        if (!preserveGraftsWhileTemporary) {
+            int graftMask = state.roundabout$getStickyFingersGraftMask() & ~addedParts;
+            state.roundabout$setStickyFingersGraftMask(graftMask);
+            setGraftOrigins(state, graftMask, state.roundabout$getStickyFingersGraftData());
+        }
+
+        if (this.self.level().isClientSide()) return;
         S2CPacketUtil.sendGenericIntIntToAll(PacketDataIndex.S2C_ZIPPER_LIMB_ANIMATION,
-                this.self.getId(), partMask);
+                this.self.getId(), addedParts);
         this.self.level().playSound(null, this.self.blockPosition(), ModSounds.SF_ZIPPER_BREAK_EVENT,
                 SoundSource.PLAYERS, 1.0F, 0.9F);
         if (this.self.level() instanceof ServerLevel serverLevel) {
             serverLevel.sendParticles(ModParticles.ZIPPER_SPARK, this.self.getX(),
                     this.self.getY() + this.self.getBbHeight() * 0.5D, this.self.getZ(),
-                    16, 0.3D, 0.4D, 0.3D, 0.025D);
+                    Math.max(16, Integer.bitCount(addedParts) * 8), 0.3D, 0.4D, 0.3D, 0.025D);
         }
     }
 
@@ -609,7 +704,15 @@ public class PowersStickyFingers extends NewPunchingStand {
     }
 
     public void addTag(LivingEntity target) {
-        if (!areZipMarksEnabled() || target == this.self || target instanceof StandEntity) return;
+        addTag(target, false);
+    }
+
+    public void addFistTag(LivingEntity target) {
+        addTag(target, true);
+    }
+
+    private void addTag(LivingEntity target, boolean force) {
+        if ((!force && !areZipMarksEnabled()) || target == this.self || target instanceof StandEntity) return;
         long[] tag = tags.computeIfAbsent(target.getUUID(), id -> new long[]{0L, 0L});
         long now = target.level().getGameTime();
         if (tag[1] <= now) {
@@ -670,6 +773,8 @@ public class PowersStickyFingers extends NewPunchingStand {
     public static final byte ZIPPER_TOGGLE_MARKS = 97;
     private static final byte ZIPPER_FIST_FIRE = 94;
     private static final byte ZIPPER_FIST_CANCEL = 95;
+    private static final byte ZIPPER_FIST_FIRE_PULL = 96;
+    private static final byte ZIPPER_SELF_DISASSEMBLE = 106;
     public static final byte ZIPPER_AUTO_UNZIP_CONFIG = 99;
     public static final int ZIPPER_AUTO_UNZIP_ENABLED = 1 << 8;
     private static final int FIST_COOLDOWN = 70;
@@ -688,6 +793,8 @@ public class PowersStickyFingers extends NewPunchingStand {
     private int maxReleaseLevel;
     private float maxReleaseDamageRemaining;
     private boolean fistPrimed;
+    private boolean selfDisassembled;
+    private int selfDisassemblyPreviousMask;
     private int fistPrimeTicks;
     private int fistPrimeElapsedTicks;
     private int fistImpactTicks;
@@ -712,7 +819,6 @@ public class PowersStickyFingers extends NewPunchingStand {
         standUser.roundabout$setUniqueStandModeToggle(enabled);
         if (!enabled) clearClientTagLevels();
         this.tryPowerPacket(ZIPPER_TOGGLE_MARKS);
-        message(enabled ? "roundabout.zipper_marks_on" : "roundabout.zipper_marks_off");
     }
 
     private void clearAllTags() {
@@ -735,13 +841,14 @@ public class PowersStickyFingers extends NewPunchingStand {
         }
     }
 
-    private void firePrimedFistClient() {
+    private void firePrimedFistClient(boolean pullMode) {
         if (!fistPrimed) return;
         fistPrimed = false;
         fistPrimeTicks = 0;
         fistPrimeElapsedTicks = 0;
-        tryPower(ZIPPER_FIST_FIRE, true);
-        tryPowerPacket(ZIPPER_FIST_FIRE);
+        int move = pullMode ? ZIPPER_FIST_FIRE_PULL : ZIPPER_FIST_FIRE;
+        tryPower(move, true);
+        tryPowerPacket((byte) move);
     }
 
     private void cancelPrimedFistClient() {
@@ -756,11 +863,55 @@ public class PowersStickyFingers extends NewPunchingStand {
     @Override
     public void buttonInputAttack(boolean keyIsDown, Options options) {
         if (isInZipperDimension(this.self)) return;
+        if (keyIsDown && selfDisassembled) {
+            finishSelfDisassembly();
+            if (this.self.level().isClientSide()) tryPowerPacket(ZIPPER_SELF_DISASSEMBLE);
+            return;
+        }
         if (keyIsDown && fistPrimed) {
-            firePrimedFistClient();
+            firePrimedFistClient(false);
+            return;
+        }
+        if (keyIsDown && isHoldingSneak() && canAttack()) {
+            this.tryPower(PowerIndex.SNEAK_ATTACK, true);
+            tryPowerPacket(PowerIndex.SNEAK_ATTACK);
             return;
         }
         super.buttonInputAttack(keyIsDown, options);
+    }
+
+    @Override
+    public void buttonInputBarrage(boolean keyIsDown, Options options) {
+        if (!keyIsDown || isInZipperDimension(this.self)) return;
+        if (selfDisassembled) {
+            finishSelfDisassembly();
+            if (this.self.level().isClientSide()) tryPowerPacket(ZIPPER_SELF_DISASSEMBLE);
+            return;
+        }
+        if (isHoldingSneak()) {
+            if (canAttack()) {
+                this.tryPower(SNEAK_ZIPPER_BARRAGE, true);
+                tryPowerPacket(SNEAK_ZIPPER_BARRAGE);
+            }
+            return;
+        }
+        super.buttonInputBarrage(keyIsDown, options);
+    }
+
+    @Override
+    public int getKickBarrageWindup() {
+        // The crouching click is meant to be a quick combo finisher, not a charged attack.
+        return 3;
+    }
+
+    @Override
+    public float getKickBarrageFinisherStrength(Entity target) {
+        return this.getReducedDamage(target) ? 1.0F : 3.0F;
+    }
+
+    @Override
+    public float getKickBarrageFinisherKnockback() {
+        return 2.0F;
     }
 
     @Override
@@ -770,6 +921,11 @@ public class PowersStickyFingers extends NewPunchingStand {
         if (!keyIsDown) {
             zipperUseButtonWasDown = false;
             super.buttonInputUse(false, options);
+            return;
+        }
+        if (selfDisassembled) {
+            finishSelfDisassembly();
+            if (this.self.level().isClientSide()) tryPowerPacket(ZIPPER_SELF_DISASSEMBLE);
             return;
         }
         if (zipperUseButtonWasDown) return;
@@ -862,7 +1018,6 @@ public class PowersStickyFingers extends NewPunchingStand {
         BlockPos anchor = blockHit.getBlockPos();
         Direction face = blockHit.getDirection();
         if (!ZipperEntity.canZipOnFace(level, anchor, face)) {
-            message("roundabout.zipper.invalid_surface");
             return;
         }
         BlockPos front = anchor.relative(face);
@@ -880,14 +1035,14 @@ public class PowersStickyFingers extends NewPunchingStand {
         }
         Vec3 rideDirection;
         if (face.getAxis() == Direction.Axis.Y) {
-            rideDirection = horizontalLook.normalize().scale(0.42D);
+            rideDirection = horizontalLook.normalize().scale(0.30D);
         } else {
             Vec3 normal = new Vec3(face.getStepX(), face.getStepY(), face.getStepZ());
             Vec3 tangent = look.subtract(normal.scale(look.dot(normal)));
             if (tangent.lengthSqr() < 1.0E-4D) {
                 tangent = new Vec3(0.0D, 1.0D, 0.0D);
             }
-            rideDirection = tangent.normalize().scale(0.42D);
+            rideDirection = tangent.normalize().scale(0.30D);
         }
 
         this.setCooldown(PowerIndex.SKILL_3, LATCH_COOLDOWN);
@@ -897,7 +1052,7 @@ public class PowersStickyFingers extends NewPunchingStand {
                 SoundSource.PLAYERS, 1.0F, 0.95F);
     }
 
-    private void launchFist() {
+    private void launchFist(boolean pullMode) {
         this.setCooldown(PowerIndex.SKILL_2, FIST_COOLDOWN);
         this.fistPrimeElapsedTicks = 0;
         this.fistImpactTicks = FIST_IMPACT_ANIM_TICKS;
@@ -911,6 +1066,7 @@ public class PowersStickyFingers extends NewPunchingStand {
                 this.self.getEyeY() - 0.25D + look.y * 0.7D,
                 this.self.getZ() + look.z * 0.7D);
         fist.setLaunchOrigin(fist.position());
+        fist.setPullMode(pullMode);
         fist.setDeltaMovement(look.scale(1.0D).add(this.self.getDeltaMovement().scale(0.25D)));
         fist.setNoGravity(true);
         this.self.level().addFreshEntity(fist);
@@ -940,13 +1096,61 @@ public class PowersStickyFingers extends NewPunchingStand {
         this.setActivePower(ZIPPER_GRAPPLE);
     }
 
+    private void startSelfDisassemblyClient() {
+        if (this.self.level().isClientSide()) {
+            tryPower(ZIPPER_SELF_DISASSEMBLE, true);
+            tryPowerPacket(ZIPPER_SELF_DISASSEMBLE);
+        }
+    }
+
+    public boolean isSelfDisassembled() {
+        return selfDisassembled;
+    }
+
+    public boolean shouldZoomForFist() {
+        return fistPrimed;
+    }
+
+    private void startSelfDisassembly() {
+        if (selfDisassembled) {
+            finishSelfDisassembly();
+            return;
+        }
+        if (!(this.self instanceof IStickyFingersDismemberment state)) return;
+        selfDisassembled = true;
+        this.setActivePower(ZIPPER_SELF_DISASSEMBLE);
+        this.animateStand(StickyFingersEntity.DEATH_BY_DISASSEMBLY);
+        this.poseStand(OffsetIndex.LOOSE);
+        selfDisassemblyPreviousMask = state.roundabout$getStickyFingersDismemberment();
+        int allParts = ZIPPER_PART_HEAD | ZIPPER_PART_LEFT_ARM | ZIPPER_PART_RIGHT_ARM
+                | ZIPPER_PART_LEFT_LEG | ZIPPER_PART_RIGHT_LEG | ZIPPER_PART_TORSO;
+        // Block + X is temporary Self Unzip across the player's whole model.
+        // Keep grafts cached so they return with the player when the mask is restored.
+        dismemberSelfParts(state, allParts, true);
+        if (this.self.level().isClientSide()) return;
+        this.setActivePower(ZIPPER_SELF_DISASSEMBLE);
+        this.animateStand(StickyFingersEntity.DEATH_BY_DISASSEMBLY);
+        this.poseStand(OffsetIndex.LOOSE);
+    }
+
+    private void finishSelfDisassembly() {
+        if (!selfDisassembled) return;
+        selfDisassembled = false;
+        if (this.self instanceof IStickyFingersDismemberment state) {
+            state.roundabout$setStickyFingersDismemberment(selfDisassemblyPreviousMask);
+        }
+        selfDisassemblyPreviousMask = 0;
+        this.setPowerNone();
+        this.animateStand(StandEntity.IDLE);
+        this.poseStand(OffsetIndex.FOLLOW);
+    }
+
     private void startZipperRelease() {
         this.setCooldown(PowerIndex.SKILL_2_SNEAK, RELEASE_COOLDOWN);
         if (this.self.level().isClientSide()) return;
 
         Entity hit = MainUtil.rayCastEntity(this.self, 8.0F);
         if (!(hit instanceof LivingEntity target) || target instanceof StandEntity || target == this.self) {
-            message("roundabout.zipper.not_tagged");
             return;
         }
         if (!isTagged(target)) {
@@ -954,7 +1158,6 @@ public class PowersStickyFingers extends NewPunchingStand {
                 // Zip Mode OFF: no marks needed, the stand pins the target and zips it open piece by piece.
                 startForcedUnzip(target);
             } else {
-                message("roundabout.zipper.not_tagged");
             }
             return;
         }
@@ -964,9 +1167,15 @@ public class PowersStickyFingers extends NewPunchingStand {
             maxReleaseTargetId = target.getId();
             maxReleaseLevel = level;
             maxReleaseTicks = MAX_RELEASE_WINDUP;
-            maxReleaseDamageRemaining = getUnzipBodyDamageLimit(target);
+            // The max-level finisher is the charged execution; ordinary releases still use
+            // the non-lethal Unzip Body budget above.
+            maxReleaseDamageRemaining = Math.max(0.0F, target.getHealth() - 1.0F);
             this.animateStand(StickyFingersEntity.DEATH_BY_DISASSEMBLY);
             target.addEffect(new MobEffectInstance(MobEffects.GLOWING, MAX_RELEASE_WINDUP, 0, false, true));
+            if (this.self instanceof ServerPlayer player) {
+                S2CPacketUtil.sendGenericIntToClientPacket(player,
+                        PacketDataIndex.S2C_STICKY_COLOR_SHIFT, MAX_RELEASE_WINDUP + 16);
+            }
             this.self.level().playSound(null, target.blockPosition(), SoundEvents.ARMOR_EQUIP_CHAIN,
                     SoundSource.PLAYERS, 1.2F, 0.55F);
             return;
@@ -1174,12 +1383,89 @@ public class PowersStickyFingers extends NewPunchingStand {
     public static final float BARRAGE_WALL_STAND_PITCH = 8.0F;
 
     private int barrageTimer = 0;
+    private int sneakBarrageTicks = 0;
     private Vec3 barrageSpot = null;
     private BlockPos barrageAnchor = null;
     /** Where the stand is anchored while the barrage runs (it does NOT follow the user meanwhile). */
     private Vec3 barrageStandPos = null;
     private float barrageStandPitch = 0.0F;
     private float barrageStandYaw = 0.0F;
+
+    /** Short, non-damaging crouch barrage that rapidly builds zipper marks. */
+    private void startSneakZipperBarrage() {
+        if (sneakBarrageTicks > 0 || barrageTimer > 0 || forcedUnzipTargetId != -1) return;
+        sneakBarrageTicks = 1;
+        this.setAttackTime(0);
+        this.setAttackTimeDuring(0);
+        this.setAttackTimeMax(Math.max(20, getBarrageRecoilTime()));
+        this.setActivePower(SNEAK_ZIPPER_BARRAGE);
+        this.poseStand(OffsetIndex.ATTACK);
+        this.animateStand(StandEntity.KICK_BARRAGE_WINDUP);
+    }
+
+    private void tickSneakZipperBarrage() {
+        if (sneakBarrageTicks <= 0) {
+            tickDazedMobs();
+            return;
+        }
+        if (this.self.level().isClientSide()) {
+            sneakBarrageTicks++;
+            if (sneakBarrageTicks >= SNEAK_BARRAGE_WINDUP_TICKS) {
+                this.animateStand(StandEntity.BARRAGE);
+            }
+            if (sneakBarrageTicks >= SNEAK_BARRAGE_WINDUP_TICKS + 4) {
+                sneakBarrageTicks = 0;
+                this.setPowerNone();
+            }
+            return;
+        }
+
+        sneakBarrageTicks++;
+        if (sneakBarrageTicks == SNEAK_BARRAGE_WINDUP_TICKS) {
+            this.animateStand(StandEntity.BARRAGE);
+            LivingEntity target = findSneakBarrageTarget();
+            if (target != null) {
+                // Four immediate tags approximate the rapid zipper buildup. This
+                // deliberately bypasses damage and only dazes non-player mobs.
+                for (int i = 0; i < 4; i++) addTag(target);
+                if (target instanceof Mob mob && !(target instanceof Player)) {
+                    long now = this.self.level().getGameTime();
+                    sneakBarrageDazedMobs.putIfAbsent(mob.getUUID(), new DazedMob(mob.getId(), mob.isNoAi(),
+                            now + SNEAK_BARRAGE_DAZE_TICKS));
+                    mob.setNoAi(true);
+                    mob.getNavigation().stop();
+                }
+                this.self.level().playSound(null, target.blockPosition(), ModSounds.SF_ZIPPER_BREAK_EVENT,
+                        SoundSource.PLAYERS, 0.75F, 1.35F);
+            }
+        }
+        if (sneakBarrageTicks >= SNEAK_BARRAGE_WINDUP_TICKS + 4) {
+            sneakBarrageTicks = 0;
+            this.setPowerNone();
+            this.animateStand(StandEntity.IDLE);
+            this.poseStand(OffsetIndex.FOLLOW);
+        }
+        tickDazedMobs();
+    }
+
+    private LivingEntity findSneakBarrageTarget() {
+        EntityHitResult hit = MainUtil.rayCastEntityHitResult(this.self, 4.5F);
+        if (hit != null && hit.getEntity() instanceof LivingEntity living && living != this.self
+                && !(living instanceof StandEntity)) return living;
+        return null;
+    }
+
+    private void tickDazedMobs() {
+        if (this.self.level().isClientSide() || sneakBarrageDazedMobs.isEmpty()) return;
+        long now = this.self.level().getGameTime();
+        sneakBarrageDazedMobs.entrySet().removeIf(entry -> {
+            DazedMob daze = entry.getValue();
+            Entity entity = this.self.level().getEntity(daze.entityId());
+            if (now < daze.restoreAt() && entity instanceof Mob mob && mob.isAlive()) return false;
+            if (entity instanceof Mob mob && mob.isAlive()) mob.setNoAi(daze.hadNoAi());
+            return true;
+        });
+    }
 
     public void massUnzipClient() {
         if (!this.onCooldown(PowerIndex.SKILL_1_SNEAK)) {
@@ -1235,7 +1521,6 @@ public class PowersStickyFingers extends NewPunchingStand {
             count++;
         }
         if (count == 0) {
-            message("roundabout.zipper.nothing_to_unzip");
             return;
         }
         level.playSound(null, this.self.blockPosition(), ModSounds.SF_ZIPPER_BREAK_EVENT,
@@ -1388,7 +1673,6 @@ public class PowersStickyFingers extends NewPunchingStand {
             if (isTagged(mob)) {
                 stuffMob(level, mob);
             } else {
-                message("roundabout.zipper.not_tagged");
             }
             return;
         }
@@ -1402,13 +1686,11 @@ public class PowersStickyFingers extends NewPunchingStand {
         }
         BlockPos pos = blockHit.getBlockPos();
         if (!ZipperEntity.canZipOnFace(level, pos, blockHit.getDirection())) {
-            message("roundabout.zipper.cant_store");
             return;
         }
         boolean already = !level.getEntitiesOfClass(ZipperStorageEntity.class, new AABB(pos).inflate(1.0D),
                 zipper -> !zipper.isMobMode() && zipper.getAnchor().equals(pos)).isEmpty();
         if (already) {
-            message("roundabout.zipper.already_storage");
             return;
         }
         ZipperStorageEntity zipper = ZipperStorageEntity.createForBlock(level, this.self, pos, blockHit.getDirection());
@@ -1424,13 +1706,11 @@ public class PowersStickyFingers extends NewPunchingStand {
     private void stuffMob(Level level, LivingEntity mob) {
         ItemStack held = this.self.getMainHandItem();
         if (held.isEmpty()) {
-            message("roundabout.zipper.need_item");
             return;
         }
         boolean full = !level.getEntitiesOfClass(ZipperStorageEntity.class, mob.getBoundingBox().inflate(1.5D),
                 zipper -> zipper.isMobMode() && mob.getUUID().equals(zipper.getMobUUID())).isEmpty();
         if (full) {
-            message("roundabout.zipper.mob_full");
             return;
         }
         ItemStack stuffed = held.copy();
@@ -1500,7 +1780,9 @@ public class PowersStickyFingers extends NewPunchingStand {
 
     @Override
     public boolean setPowerOther(int move, int lastMove) {
-        if (move == ZIPPER_REATTACH) {
+        if (move == PowerIndex.SNEAK_ATTACK) {
+            return startStickySneakClickPunch();
+        } else if (move == ZIPPER_REATTACH) {
             startReattach();
         } else if (move == ZIPPER_POLE_COLLAPSE) {
             startPoleCollapse();
@@ -1518,9 +1800,17 @@ public class PowersStickyFingers extends NewPunchingStand {
             if (fistPrimed) {
                 fistPrimed = false;
                 fistPrimeTicks = 0;
-                launchFist();
+                launchFist(false);
             }
             // Clear the active skill without resetting the impact animation we just started.
+            this.setActivePower(PowerIndex.NONE);
+            this.poseStand(OffsetIndex.FOLLOW);
+        } else if (move == ZIPPER_FIST_FIRE_PULL) {
+            if (fistPrimed) {
+                fistPrimed = false;
+                fistPrimeTicks = 0;
+                launchFist(true);
+            }
             this.setActivePower(PowerIndex.NONE);
             this.poseStand(OffsetIndex.FOLLOW);
         } else if (move == ZIPPER_FIST_CANCEL) {
@@ -1533,6 +1823,8 @@ public class PowersStickyFingers extends NewPunchingStand {
                 this.poseStand(OffsetIndex.FOLLOW);
             }
             this.setPowerNone();
+        } else if (move == ZIPPER_SELF_DISASSEMBLE) {
+            startSelfDisassembly();
         } else if (move == ZIPPER_RELEASE) {
             startZipperRelease();
         } else if (move == ZIPPER_GRAPPLE) {
@@ -1545,6 +1837,8 @@ public class PowersStickyFingers extends NewPunchingStand {
                 standUser.roundabout$setUniqueStandModeToggle(enabled);
                 if (!enabled) clearAllTags();
             }
+        } else if (move == SNEAK_ZIPPER_BARRAGE) {
+            startSneakZipperBarrage();
         }
         return super.setPowerOther(move, lastMove);
     }
@@ -1559,7 +1853,6 @@ public class PowersStickyFingers extends NewPunchingStand {
                 || dismemberment.roundabout$getStickyFingersDismemberment() == 0) return;
         long lockedUntil = STOLEN_LIMB_LOCKS.getOrDefault(target.getUUID(), 0L);
         if (target.level().getGameTime() < lockedUntil) {
-            message("roundabout.zipper.limb_stolen");
             return;
         }
 
@@ -1623,12 +1916,10 @@ public class PowersStickyFingers extends NewPunchingStand {
 
         LimbTransfer transfer = chooseLimbPart(recipientMask, donorMask & donorPart);
         if (transfer == null) {
-            message("roundabout.zipper.limb_wrong_side");
             return;
         }
         long lockedUntil = STOLEN_LIMB_LOCKS.getOrDefault(donor.getUUID(), 0L);
         if (serverLevel.getGameTime() < lockedUntil) {
-            message("roundabout.zipper.limb_stolen");
             return;
         }
 
@@ -1873,7 +2164,6 @@ public class PowersStickyFingers extends NewPunchingStand {
         }
         zipperPositions.sort(java.util.Comparator.comparingInt((BlockPos pos) -> pos.getY()).reversed());
         if (zipperPositions.size() < 2) {
-            message("roundabout.zipper.no_pole_blocks");
             return;
         }
 
@@ -2018,11 +2308,54 @@ public class PowersStickyFingers extends NewPunchingStand {
     }
 
     @Override
+    public void updateUniqueMoves() {
+        super.updateUniqueMoves();
+        if (getActivePower() == PowerIndex.SNEAK_ATTACK) {
+            if (!stickySneakClickHitApplied && attackTimeDuring >= 5) {
+                stickySneakClickHitApplied = true;
+                performStickySneakClickHit();
+            }
+            if (attackTimeDuring >= 10) {
+                this.setPowerNone();
+                this.animateStand(StandEntity.IDLE);
+                this.poseStand(OffsetIndex.FOLLOW);
+            }
+        }
+    }
+
+    private boolean startStickySneakClickPunch() {
+        this.attackTimeDuring = 0;
+        this.setAttackTime(0);
+        this.setAttackTimeMax(Math.max(20, getKickBarrageRecoilTime()));
+        this.setActivePowerPhase(this.getActivePowerPhaseMax());
+        this.setActivePower(PowerIndex.SNEAK_ATTACK);
+        this.poseStand(OffsetIndex.ATTACK);
+        this.animateStand(StickyFingersEntity.FINAL_ATTACK);
+        stickySneakClickHitApplied = false;
+        return true;
+    }
+
+    private void performStickySneakClickHit() {
+        if (self.level().isClientSide()) return;
+        EntityHitResult hit = MainUtil.rayCastEntityHitResult(self, getReach());
+        if (hit == null || !(hit.getEntity() instanceof LivingEntity target)
+                || target == self || target instanceof StandEntity || !target.isAlive()) return;
+
+        if (StandDamageEntityAttack(target, 3.0F, 0.0F, self)) {
+            takeDeterminedKnockbackWithY(self, target, 1.8F);
+            target.hurtMarked = true;
+        } else {
+            knockShield2(target, 60);
+        }
+    }
+
+    @Override
     public void tickPower() {
         if (this.self.level().isClientSide() && !Minecraft.getInstance().options.keyUse.isDown()) {
             zipperUseButtonWasDown = false;
         }
         super.tickPower();
+        tickSneakZipperBarrage();
         if (fistPrimed && fistPrimeTicks > 0) {
             fistPrimeTicks--;
             fistPrimeElapsedTicks++;
@@ -2068,7 +2401,7 @@ public class PowersStickyFingers extends NewPunchingStand {
                     if (toFist.lengthSqr() < 1.4D) {
                         finishFistGrapple();
                     } else {
-                        Vec3 pull = toFist.normalize().scale(0.42D);
+                        Vec3 pull = toFist.normalize().scale(0.30D);
                         this.self.setDeltaMovement(pull);
                         this.self.hurtMarked = true;
                         if (--grappleTicks <= 0) {
@@ -2085,9 +2418,17 @@ public class PowersStickyFingers extends NewPunchingStand {
                     maxReleaseTargetId = -1;
                     maxReleaseLevel = 0;
                     maxReleaseDamageRemaining = 0.0F;
+                    if (this.self instanceof ServerPlayer player) {
+                        S2CPacketUtil.sendGenericIntToClientPacket(player,
+                                PacketDataIndex.S2C_STICKY_COLOR_SHIFT, 0);
+                    }
                     finishDisassemblyAnimation();
                 } else if (--maxReleaseTicks <= 0) {
                     applyDismembermentForLevel(target, maxReleaseLevel);
+                    // Final heavy hit: all preceding pulses leave at least 1 HP, then the
+                    // fully charged release finishes the target.
+                    target.hurt(ModDamageTypes.of(target.level(), ModDamageTypes.STAND, this.self),
+                            Math.max(target.getMaxHealth(), target.getHealth() + 1.0F));
                     removeTag(target);
                     maxReleaseLevel = 0;
                     maxReleaseDamageRemaining = 0.0F;
@@ -2097,6 +2438,10 @@ public class PowersStickyFingers extends NewPunchingStand {
                                 target.getZ(), 48, 0.65D, 0.8D, 0.65D, 0.08D);
                     }
                     playStickyHeavyHit(target.getX(), target.getY() + target.getBbHeight() * 0.5D, target.getZ());
+                    if (this.self instanceof ServerPlayer player) {
+                        S2CPacketUtil.sendGenericIntToClientPacket(player,
+                                PacketDataIndex.S2C_STICKY_COLOR_SHIFT, 0);
+                    }
                     maxReleaseTargetId = -1;
                     finishDisassemblyAnimation();
                 } else if (maxReleaseTicks % 4 == 0) {
@@ -2110,7 +2455,13 @@ public class PowersStickyFingers extends NewPunchingStand {
                     int pulsesLeft = Math.max(1, (maxReleaseLevel >= 3 ? 5 : maxReleaseLevel >= 2 ? 4 : 2)
                             - Math.max(0, openedPartIndex));
                     float pulseDamage = maxReleaseDamageRemaining / pulsesLeft;
-                    maxReleaseDamageRemaining -= applyUnzipBodyDamage(target, pulseDamage, maxReleaseDamageRemaining);
+                    float nonlethalDamage = Math.min(pulseDamage,
+                            Math.max(0.0F, target.getHealth() - 1.0F));
+                    if (nonlethalDamage > 0.0F && target.hurt(
+                            ModDamageTypes.of(target.level(), ModDamageTypes.STAND, this.self), nonlethalDamage)) {
+                        maxReleaseDamageRemaining = Math.max(0.0F,
+                                maxReleaseDamageRemaining - nonlethalDamage);
+                    }
                     if (this.self.level() instanceof ServerLevel serverLevel) {
                         serverLevel.sendParticles(ModParticles.ZIPPER_SPARK,
                                 target.getX(), target.getY() + target.getBbHeight() * 0.5D,
@@ -2228,16 +2579,21 @@ public class PowersStickyFingers extends NewPunchingStand {
         }
 
         if (guarding) {
-            setSkillIcon(context, x, y, 2, StandIcons.STICKY_FINGERS_LIMB_GRAFT, PowerIndex.SKILL_2_GUARD);
+            setSkillIcon(context, x, y, 2, sneaking ? StandIcons.STICKY_FINGERS_LIMB_GRAFT
+                    : StandIcons.DIVER_DOWN_DISASSEMBLE, sneaking
+                    ? PowerIndex.SKILL_2_CROUCH_GUARD : PowerIndex.SKILL_2_GUARD);
         } else if (sneaking) {
             setSkillIcon(context, x, y, 2, StandIcons.STICKY_FINGERS_ZIPPER_MASS, PowerIndex.SKILL_2_SNEAK);
         } else {
             setSkillIcon(context, x, y, 2, StandIcons.STICKY_FINGERS_FIST_LAUNCH_SKILL, PowerIndex.SKILL_2);
         }
 
-        if (guarding) {
+        if (guarding && sneaking) {
             setSkillIcon(context, x, y, 3, areZipMarksEnabled()
                     ? StandIcons.STICKY_FINGERS_ZIP_TOGGLE_ON : StandIcons.STICKY_FINGERS_ZIP_TOGGLE_OFF,
+                    PowerIndex.SKILL_3_CROUCH_GUARD);
+        } else if (guarding) {
+            setSkillIcon(context, x, y, 3, StandIcons.STICKY_FINGERS_FIST_LAUNCH_SKILL,
                     PowerIndex.SKILL_3_GUARD);
         } else if (sneaking) {
             setSkillIcon(context, x, y, 3, StandIcons.STICKY_FINGERS_UNZIP, PowerIndex.SKILL_3);
@@ -2286,13 +2642,18 @@ public class PowersStickyFingers extends NewPunchingStand {
                 "instruction.roundabout.press_skill", StandIcons.STICKY_FINGERS_FIST_LAUNCH_SKILL, 2, level, bypass));
         list.add(drawSingleGUIIcon(context, 18, c3, r1, 0, "ability.roundabout.zipper_release",
                 "instruction.roundabout.press_skill_crouch", StandIcons.STICKY_FINGERS_ZIPPER_MASS, 2, level, bypass));
+        list.add(drawSingleGUIIcon(context, 18, c3, r2, 0, "ability.roundabout.zipper_self_disassembly",
+                "instruction.roundabout.press_skill_block", StandIcons.DIVER_DOWN_DISASSEMBLE, 2, level, bypass));
 
         list.add(drawSingleGUIIcon(context, 18, c4, r0, 0, "ability.roundabout.zipper_ride",
                 "instruction.roundabout.press_skill", StandIcons.STICKY_FINGERS_FIST, 3, level, bypass));
         list.add(drawSingleGUIIcon(context, 18, c4, r1, 0, "ability.roundabout.zipper_latch",
                 "instruction.roundabout.press_skill_crouch", StandIcons.STICKY_FINGERS_UNZIP, 3, level, bypass));
-        list.add(drawSingleGUIIcon(context, 18, c4, r2, 0, "ability.roundabout.zipper_toggle",
-                "instruction.roundabout.press_skill_block", areZipMarksEnabled()
+        list.add(drawSingleGUIIcon(context, 18, c4, r2, 0, "ability.roundabout.zipper_hidden_fist",
+                "instruction.roundabout.press_skill_block", StandIcons.STICKY_FINGERS_FIST_LAUNCH_SKILL,
+                3, level, bypass));
+        list.add(drawSingleGUIIcon(context, 18, c6, r2, 0, "ability.roundabout.zipper_toggle",
+                "instruction.roundabout.press_skill_crouch_block", areZipMarksEnabled()
                         ? StandIcons.STICKY_FINGERS_ZIP_TOGGLE_ON : StandIcons.STICKY_FINGERS_ZIP_TOGGLE_OFF,
                 3, level, bypass));
         list.add(drawSingleGUIIcon(context, 18, c5, r0, 0, "ability.roundabout.vault_kc",
@@ -2305,7 +2666,7 @@ public class PowersStickyFingers extends NewPunchingStand {
         list.add(drawSingleGUIIcon(context, 18, c6, r0, 0, "ability.roundabout.zipper_pole_collapse",
                 "instruction.roundabout.press_skill_block", StandIcons.STICKY_FINGERS_POLE_COLLAPSE, 4, level, bypass));
         list.add(drawSingleGUIIcon(context, 18, c6, r1, 0, "ability.roundabout.zipper_auto_unzip",
-                "instruction.roundabout.press_skill_block", StandIcons.STICKY_FINGERS_LIMB_GRAFT,
+                "instruction.roundabout.press_skill_crouch_block", StandIcons.STICKY_FINGERS_LIMB_GRAFT,
                 2, level, bypass));
         return list;
     }

@@ -150,6 +150,7 @@ public class PacketDataIndex {
     public static final byte S2C_ZIPPER_LIMB_ANIMATION = 41;
     public static final byte S2C_ZIPPER_GRAFT_ATTACH = 42;
     public static final byte S2C_ZIPPER_GRAFT_CLEAR = 43;
+    public static final byte S2C_STICKY_COLOR_SHIFT = 44;
 
 
     /**S2C BUNDLE packets*/

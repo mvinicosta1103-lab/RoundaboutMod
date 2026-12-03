@@ -22,7 +22,6 @@ import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.ListTag;
 import net.minecraft.nbt.NbtUtils;
 import net.minecraft.nbt.Tag;
-import net.minecraft.network.chat.Component;
 import net.minecraft.network.syncher.EntityDataAccessor;
 import net.minecraft.network.syncher.EntityDataSerializers;
 import net.minecraft.network.syncher.SynchedEntityData;
@@ -43,9 +42,12 @@ import net.minecraft.world.entity.Mob;
 import net.minecraft.world.entity.Pose;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.level.Level;
+import net.minecraft.world.level.ClipContext;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.AABB;
+import net.minecraft.world.phys.BlockHitResult;
+import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
 
 import java.util.ArrayList;
@@ -84,13 +86,15 @@ public class ZipperEntity extends Entity {
     public static final int CLOSE_ANIM_TICKS = 20;
     private static final int LATCH_ARM_TICKS = 20;
     private static final int LATCH_READY_TICKS = 400;
-    private static final int LATCH_RIDE_TICKS = 20;
+    private static final int LATCH_RIDE_TICKS = 20; // Retained for short non-player rides.
 
-    public static final int TUNNEL_DEPTH_WALL = 4;
-    public static final int TUNNEL_DEPTH_FLOOR = 4;
+    public static final int TUNNEL_DEPTH_WALL = 3;
+    public static final int TUNNEL_DEPTH_FLOOR = 3;
     public static final int MAX_SWALLOWED = 3;
+    private static final double LATCH_SURFACE_SPEED = 0.48D;
     private static final int MAX_CONNECTED_ZIPPERS = 64;
     private static final int MAX_WALL_SCAN = 32;
+    private static final int MAX_OPENING_WALL_DEPTH = 3;
     private static final int DIRECT_PASSAGE_MAX_THICKNESS = 3;
 
     protected static final EntityDataAccessor<Integer> STATE = SynchedEntityData.defineId(ZipperEntity.class,
@@ -106,6 +110,8 @@ public class ZipperEntity extends Entity {
     protected static final EntityDataAccessor<BlockPos> ANCHOR = SynchedEntityData.defineId(ZipperEntity.class,
             EntityDataSerializers.BLOCK_POS);
     protected static final EntityDataAccessor<Integer> BASE_Y = SynchedEntityData.defineId(ZipperEntity.class,
+            EntityDataSerializers.INT);
+    protected static final EntityDataAccessor<Integer> LATCH_RIDER = SynchedEntityData.defineId(ZipperEntity.class,
             EntityDataSerializers.INT);
 
     protected UUID ownerUUID = null;
@@ -126,6 +132,17 @@ public class ZipperEntity extends Entity {
     private int pendingReleaseTicks = 0;
     private Vec3 latchVelocity = Vec3.ZERO;
     private int latchRiderId = -1;
+    private boolean latchRiderPreviousNoGravity;
+    private boolean latchRiderPreviousNoPhysics;
+    private boolean latchRiderGravitySaved;
+    private int clientLatchRiderId = -1;
+    private boolean clientLatchPreviousNoGravity;
+    private boolean clientLatchPreviousNoPhysics;
+    private Pose latchRiderPreviousPose = Pose.STANDING;
+    private boolean latchRiderPreviousSwimming;
+    private Pose clientLatchPreviousPose = Pose.STANDING;
+    private boolean clientLatchPreviousSwimming;
+    private Direction latchSurfaceFace = Direction.UP;
     private final List<UUID> swallowed = new ArrayList<>();
     private final java.util.Map<UUID, StoredEntityState> swallowedStates = new java.util.HashMap<>();
     private float lastHealth = 0;
@@ -221,6 +238,7 @@ public class ZipperEntity extends Entity {
         this.entityData.define(OWNER, Optional.empty());
         this.entityData.define(ANCHOR, BlockPos.ZERO);
         this.entityData.define(BASE_Y, 0);
+        this.entityData.define(LATCH_RIDER, -1);
     }
 
     public int getState() {
@@ -254,6 +272,15 @@ public class ZipperEntity extends Entity {
     }
 
     public List<ZipperEntity> getConnectedZippers() {
+        return getConnectedZippers(false);
+    }
+
+    /** Connected visual segments that lie on this same face orientation. */
+    public List<ZipperEntity> getConnectedZippersOnSameFace() {
+        return getConnectedZippers(true);
+    }
+
+    private List<ZipperEntity> getConnectedZippers(boolean sameFaceOnly) {
         if (!canJoinZipperGroup(this)) {
             return List.of(this);
         }
@@ -269,7 +296,8 @@ public class ZipperEntity extends Entity {
                 if (found.size() >= MAX_CONNECTED_ZIPPERS) {
                     break;
                 }
-                if (!found.contains(candidate) && canConnectTo(current, candidate)) {
+                if (!found.contains(candidate) && (!sameFaceOnly || current.getFace() == candidate.getFace())
+                        && canConnectTo(current, candidate)) {
                     found.add(candidate);
                     pending.add(candidate);
                 }
@@ -295,7 +323,7 @@ public class ZipperEntity extends Entity {
     }
 
     public ZipperEntity getMergedRenderLeader() {
-        List<ZipperEntity> connected = getConnectedZippers();
+        List<ZipperEntity> connected = getConnectedZippersOnSameFace();
         ZipperEntity leader = this;
         int bestPriority = mergeRenderPriority(this);
         for (ZipperEntity candidate : connected) {
@@ -326,7 +354,7 @@ public class ZipperEntity extends Entity {
         }
 
         List<double[]> centers = new ArrayList<>();
-        for (ZipperEntity member : getConnectedZippers()) {
+        for (ZipperEntity member : getConnectedZippersOnSameFace()) {
             Vec3 offset = member.position().subtract(this.position());
             double centerX = offset.x * localXAxisX + offset.z * localXAxisZ;
             double centerY;
@@ -381,7 +409,7 @@ public class ZipperEntity extends Entity {
         if (getFace().getAxis() != Direction.Axis.Y) {
             return List.of();
         }
-        List<ZipperEntity> connected = getConnectedZippers();
+        List<ZipperEntity> connected = getConnectedZippersOnSameFace();
         if (connected.size() <= 1) {
             return List.of();
         }
@@ -413,7 +441,7 @@ public class ZipperEntity extends Entity {
         if (face.getAxis() == Direction.Axis.Y) {
             return List.of();
         }
-        List<ZipperEntity> connected = getConnectedZippers();
+        List<ZipperEntity> connected = getConnectedZippersOnSameFace();
         if (connected.size() <= 1) {
             return List.of();
         }
@@ -448,8 +476,7 @@ public class ZipperEntity extends Entity {
 
     private boolean canConnectTo(ZipperEntity source, ZipperEntity candidate) {
         if (candidate == source || !source.canJoinZipperGroup(source) || !source.canJoinZipperGroup(candidate)
-                || source.getOwnerUUID() == null || !source.getOwnerUUID().equals(candidate.getOwnerUUID())
-                || source.getFace() != candidate.getFace()) {
+                || source.getOwnerUUID() == null || !source.getOwnerUUID().equals(candidate.getOwnerUUID())) {
             return false;
         }
         boolean sourceStorage = source instanceof ZipperStorageEntity;
@@ -458,11 +485,22 @@ public class ZipperEntity extends Entity {
             return false;
         }
         Direction face = source.getFace();
+        Direction candidateFace = candidate.getFace();
         BlockPos sourceAnchor = source.getAnchor();
         BlockPos candidateAnchor = candidate.getAnchor();
         int dx = sourceAnchor.getX() - candidateAnchor.getX();
         int dy = sourceAnchor.getY() - candidateAnchor.getY();
         int dz = sourceAnchor.getZ() - candidateAnchor.getZ();
+        if (face != candidateFace) {
+            // A zipper can turn a corner onto an adjoining wall, floor, or ceiling.
+            // A corner can join blocks that touch diagonally in the grid (for
+            // example, the floor block below a wall block). Use surface distance
+            // as well, so nearby but visually separate zipper runs do not merge.
+            if (face.getAxis() == candidateFace.getAxis()) return false;
+            int maxAnchorDelta = Math.max(Math.max(Math.abs(dx), Math.abs(dy)), Math.abs(dz));
+            return maxAnchorDelta <= 1
+                    && source.computeSurfacePos().distanceToSqr(candidate.computeSurfacePos()) <= 1.21D;
+        }
         int normalOffset = dx * face.getStepX() + dy * face.getStepY() + dz * face.getStepZ();
         // A merged wall/floor path is rendered on one surface plane. If anchors are
         // one block deeper or higher, that single plane can be behind the other wall
@@ -630,6 +668,18 @@ public class ZipperEntity extends Entity {
             return;
         }
         latchRiderId = rider.getId();
+        this.entityData.set(LATCH_RIDER, latchRiderId);
+        latchRiderPreviousNoGravity = rider.isNoGravity();
+        latchRiderPreviousNoPhysics = rider.noPhysics;
+        latchRiderGravitySaved = true;
+        rider.setNoGravity(true);
+        if (rider instanceof Player player) {
+            latchRiderPreviousPose = player.getPose();
+            latchRiderPreviousSwimming = player.isSwimming();
+            player.setSwimming(true);
+            player.setPose(Pose.SWIMMING);
+            latchSurfaceFace = getFace();
+        }
         setState(STATE_LATCH_RIDING);
         this.level().playSound(null, this.blockPosition(), ModSounds.SF_HIT_ZIPPER_EVENT,
                 SoundSource.PLAYERS, 0.9F, 1.0F);
@@ -921,24 +971,62 @@ public class ZipperEntity extends Entity {
     private OpeningRoute computeOpeningRoute() {
         Direction face = getFace();
         if (face.getAxis() == Direction.Axis.Y) {
-            // A floor/ceiling unzip is an actual open column. Give every opened
-            // cell empty collision so the player can continue through the whole shaft.
-            return new OpeningRoute(computeTunnel(), true, false, null, null, face);
+            // Open only the continuous solid column directly behind the zipper.
+            // Do not skip an air gap and continue breaking blocks farther away.
+            List<BlockPos> column = new ArrayList<>();
+            for (BlockPos pos : computeTunnel()) {
+                if (!this.level().hasChunkAt(pos) || !canZip(this.level(), pos)) break;
+                column.add(pos);
+            }
+            return new OpeningRoute(column, true, false, null, null, face);
         }
 
         Direction inward = face.getOpposite();
         List<BlockPos> wall = new ArrayList<>();
         BlockPos clearExit = null;
-        for (int depth = 0; depth <= MAX_WALL_SCAN; depth++) {
-            BlockPos pos = anchor.relative(inward, depth);
-            if (!this.level().hasChunkAt(pos)) break;
-            BlockState state = this.level().getBlockState(pos);
-            if (depth > 0 && state.isAir()) {
-                clearExit = pos;
+        BlockPos farWall = null;
+        int wallThickness = 0;
+        boolean stoppedAtPartialAirColumn = false;
+        for (int depth = 0; depth < MAX_OPENING_WALL_DEPTH; depth++) {
+            BlockPos columnBase = new BlockPos(anchor.getX() + inward.getStepX() * depth,
+                    baseY, anchor.getZ() + inward.getStepZ() * depth);
+            if (!this.level().hasChunkAt(columnBase)
+                    || !this.level().hasChunkAt(columnBase.above())) break;
+
+            List<BlockPos> columnBlocks = new ArrayList<>(2);
+            boolean columnBlocked = false;
+            boolean columnClear = true;
+            boolean columnHasAir = false;
+            for (int height = 0; height < 2; height++) {
+                BlockPos pos = columnBase.above(height);
+                BlockState state = this.level().getBlockState(pos);
+                if (state.isAir() || state.getCollisionShape(this.level(), pos).isEmpty()) {
+                    columnHasAir = true;
+                    continue;
+                }
+                columnClear = false;
+                if (!canZip(this.level(), pos)) {
+                    columnBlocked = true;
+                    break;
+                }
+                columnBlocks.add(pos);
+            }
+
+            if (depth > 0 && columnHasAir) {
+                if (columnClear) clearExit = columnBase;
+                else stoppedAtPartialAirColumn = true;
                 break;
             }
-            if (!canZip(this.level(), pos)) break;
-            wall.add(pos);
+            if (columnBlocked || columnBlocks.isEmpty()) break;
+            wall.addAll(columnBlocks);
+            wallThickness++;
+            farWall = columnBase;
+        }
+
+        if (stoppedAtPartialAirColumn && !wall.isEmpty()) {
+            // A partially open column is still an air gap: retain the connected
+            // wall section already scanned, but never tunnel past that gap.
+            return new OpeningRoute(wall, true, false, null, null, inward);
         }
 
         if (clearExit == null || wall.isEmpty()) {
@@ -949,10 +1037,12 @@ public class ZipperEntity extends Entity {
                 if (!canZip(this.level(), pos)) break;
                 fallback.add(pos);
             }
-            return new OpeningRoute(fallback, false, false, null, null, face);
+            // This is only the bounded physical opening fallback, not a zipper
+            // dimension entrance. Marking it as an entrance immobilizes anyone
+            // who jumps into the hole without giving them a portal exit.
+            return new OpeningRoute(fallback, true, false, null, null, face);
         }
-        BlockPos farWall = wall.get(wall.size() - 1);
-        if (wall.size() <= DIRECT_PASSAGE_MAX_THICKNESS) {
+        if (wallThickness <= DIRECT_PASSAGE_MAX_THICKNESS) {
             return new OpeningRoute(wall, true, false, null, farWall, inward);
         }
 
@@ -986,11 +1076,8 @@ public class ZipperEntity extends Entity {
 
     private List<BlockPos> computeMergedTunnel() {
         List<ZipperEntity> connected = getConnectedZippers();
-        if (connected.size() <= 1) {
-            return computeTunnel();
-        }
+        if (connected.size() <= 1) return computeTunnel();
 
-        // Each zipper opens only its own narrow line through the wall.
         Set<BlockPos> positions = new LinkedHashSet<>();
         for (ZipperEntity zipper : connected) {
             positions.addAll(zipper.computeTunnel());
@@ -1007,15 +1094,23 @@ public class ZipperEntity extends Entity {
             return;
         }
         if (!serverLevel.getGameRules().getBoolean(ModGamerules.ROUNDABOUT_STAND_GRIEFING)) {
-            owner.displayClientMessage(Component.translatable("roundabout.zipper.no_griefing"), true);
             close();
             return;
         }
         int opened = 0;
         Set<BlockPos> openedCells = new HashSet<>();
         Set<BlockPos> exitSurfaces = new HashSet<>();
-        for (ZipperEntity member : getUnzipGroup()) {
-            OpeningRoute route = member.computeOpeningRoute();
+        List<ZipperEntity> members = getUnzipGroup();
+        List<OpeningRoute> routes = new ArrayList<>(members.size());
+        // Calculate every segment's opening against the original world first.
+        // Mutating blocks while scanning made later connected zippers see the
+        // first zipper's temporary ZIPPER_SPACE blocks and stop their own route.
+        for (ZipperEntity member : members) {
+            routes.add(member.computeOpeningRoute());
+        }
+        for (int memberIndex = 0; memberIndex < members.size(); memberIndex++) {
+            ZipperEntity member = members.get(memberIndex);
+            OpeningRoute route = routes.get(memberIndex);
             for (BlockPos pos : route.blocks()) {
                 if (!openedCells.add(pos) || !canZip(serverLevel, pos)) continue;
                 BlockState original = serverLevel.getBlockState(pos);
@@ -1038,7 +1133,6 @@ public class ZipperEntity extends Entity {
             }
         }
         if (opened == 0) {
-            owner.displayClientMessage(Component.translatable("roundabout.zipper.nothing_to_unzip"), true);
             close();
             return;
         }
@@ -1294,6 +1388,7 @@ public class ZipperEntity extends Entity {
         pendingReleaseTicks = 0;
     }
 
+    private record LatchSurface(Direction face, Vec3 point, Vec3 movement, double score) { }
     private record StoredEntityState(boolean noGravity, boolean invisible, boolean invulnerable, boolean noAi,
                                      int tagLevel, boolean inZipperDimension) {
         private static final StoredEntityState DEFAULT = new StoredEntityState(false, false, false, false, 0, false);
@@ -1348,6 +1443,8 @@ public class ZipperEntity extends Entity {
                     applyZipperGlide(owner);
                 }
             }
+            if (getState() == STATE_LATCH_RIDING) tickClientLatchRide();
+            else restoreClientLatchGravity();
             tickClientParticles();
             return;
         }
@@ -1361,6 +1458,7 @@ public class ZipperEntity extends Entity {
         int currentState = getState();
         if (!pairedPassageExit && currentState != STATE_TUNNEL && currentState != STATE_CLOSING
                 && currentState != STATE_HIDING
+                && currentState != STATE_LATCH_RIDING && currentState != STATE_LATCH_RETRACTING
                 && !canZipOnFace(this.level(), getAnchor(), getFace())) {
             discard();
             return;
@@ -1457,43 +1555,230 @@ public class ZipperEntity extends Entity {
 
     private void tickLatchRide() {
         Entity rider = this.level().getEntity(latchRiderId);
-        if (rider == null || !rider.isAlive() || stateTicks > LATCH_RIDE_TICKS) {
-            if (rider != null && rider.isAlive()) {
-                rider.setDeltaMovement(latchVelocity.scale(0.65D));
-                rider.hurtMarked = true;
-            }
-            latchRiderId = -1;
-            setState(STATE_LATCH_RETRACTING);
+        boolean playerReleased = rider instanceof Player player && player.isShiftKeyDown();
+        boolean nonPlayerExpired = !(rider instanceof Player) && stateTicks > LATCH_RIDE_TICKS;
+        if (rider == null || !rider.isAlive() || playerReleased || nonPlayerExpired) {
+            endLatchRide(rider);
             return;
         }
-        Vec3 rideMovement = getLatchRideMovement(rider);
-        rider.setDeltaMovement(rideMovement);
-        if (rider instanceof LivingEntity living) living.fallDistance = 0.0F;
-        rider.hurtMarked = true;
-        this.setPos(this.position().add(rideMovement));
-        this.setDeltaMovement(Vec3.ZERO);
-    }
 
-    private Vec3 getLatchRideMovement(Entity rider) {
-        AABB body = rider.getBoundingBox();
-        if (this.level().noCollision(rider, body.move(latchVelocity))) {
-            return latchVelocity;
+        Vec3 movement;
+        if (rider instanceof Player player) {
+            player.setNoGravity(true);
+            player.noPhysics = false;
+            player.xxa = 0.0F;
+            player.zza = 0.0F;
+            player.setSwimming(true);
+            player.setPose(Pose.SWIMMING);
+            Vec3 look = player.getLookAngle().normalize();
+            LatchSurface surface = findLatchSurface(player, look);
+            if (surface == null) {
+                endLatchRide(player);
+                return;
+            }
+            latchSurfaceFace = surface.face();
+            this.entityData.set(FACE, latchSurfaceFace.get3DDataValue());
+            movement = surface.movement();
+            if (!movement.equals(Vec3.ZERO)
+                    && !this.level().noCollision(player, player.getBoundingBox().move(movement))) {
+                movement = Vec3.ZERO;
+            }
+            if (!movement.equals(Vec3.ZERO)) latchVelocity = movement;
+            this.setPos(getLatchSurfaceZipperPosition(surface, movement));
+        } else {
+            movement = getLatchRideMovement(rider, latchVelocity);
+            this.setPos(rider.position().add(0.0D, rider.getBbHeight() * 0.58D, 0.0D)
+                    .add(rider.getLookAngle().scale(0.34D)));
         }
 
-        // When the path meets a stair or wall, add a short upward zip so the rider clears it.
-        // Test headroom first to avoid pushing the rider through ceilings.
-        for (double lift = 0.25D; lift <= 0.75D; lift += 0.25D) {
-            Vec3 stepMotion = new Vec3(latchVelocity.x,
-                    Math.max(0.0D, latchVelocity.y) + lift, latchVelocity.z);
-            if (this.level().noCollision(rider, body.move(stepMotion))) {
+        rider.setDeltaMovement(movement);
+        if (rider instanceof LivingEntity living) living.fallDistance = 0.0F;
+        this.setDeltaMovement(Vec3.ZERO);
+        rider.hurtMarked = true;
+    }
+
+    /** Finds a nearby solid block face and projects the view direction onto that surface. */
+    private LatchSurface findLatchSurface(Entity rider, Vec3 look) {
+        Vec3 start = rider.position().add(0.0D, rider.getBbHeight() * 0.5D, 0.0D);
+        LatchSurface bestMovingSurface = null;
+        LatchSurface nearestSurface = null;
+        double bestMovingScore = Double.POSITIVE_INFINITY;
+        double nearestScore = Double.POSITIVE_INFINITY;
+        for (Direction rayDirection : Direction.values()) {
+            double reach = rayDirection.getAxis() == Direction.Axis.Y
+                    ? rider.getBbHeight() * 0.5D + 0.55D : rider.getBbWidth() * 0.5D + 0.45D;
+            Vec3 end = start.add(rayDirection.getStepX() * reach,
+                    rayDirection.getStepY() * reach, rayDirection.getStepZ() * reach);
+            BlockHitResult hit = this.level().clip(new ClipContext(start, end,
+                    ClipContext.Block.COLLIDER, ClipContext.Fluid.NONE, rider));
+            if (hit.getType() != HitResult.Type.BLOCK) continue;
+
+            Direction face = hit.getDirection();
+            Vec3 normal = new Vec3(face.getStepX(), face.getStepY(), face.getStepZ());
+            Vec3 tangent = look.subtract(normal.scale(look.dot(normal)));
+            Vec3 movement = tangent.lengthSqr() < 1.0E-5D
+                    ? Vec3.ZERO : tangent.normalize().scale(LATCH_SURFACE_SPEED);
+            double distance = start.distanceTo(hit.getLocation());
+            double continuityBonus = face == latchSurfaceFace ? 0.18D : 0.0D;
+            double score = distance - continuityBonus;
+            LatchSurface candidate = new LatchSurface(face, hit.getLocation(), movement, score);
+            if (score < nearestScore) {
+                nearestSurface = candidate;
+                nearestScore = score;
+            }
+            boolean hasRoomToMove = movement.equals(Vec3.ZERO)
+                    || this.level().noCollision(rider, rider.getBoundingBox().move(movement));
+            if (hasRoomToMove && score < bestMovingScore) {
+                bestMovingSurface = candidate;
+                bestMovingScore = score;
+            }
+        }
+        return bestMovingSurface != null ? bestMovingSurface : nearestSurface;
+    }
+
+    private Vec3 getLatchSurfaceZipperPosition(LatchSurface surface, Vec3 movement) {
+        Vec3 normal = new Vec3(surface.face().getStepX(), surface.face().getStepY(), surface.face().getStepZ());
+        Vec3 forward = movement.lengthSqr() > 1.0E-5D ? movement.normalize() : Vec3.ZERO;
+        return surface.point().add(normal.scale(0.035D)).add(forward.scale(0.62D));
+    }
+
+    private Vec3 getLatchRideMovement(Entity rider, Vec3 movement) {
+        AABB body = rider.getBoundingBox();
+        if (this.level().noCollision(rider, body.move(movement))) return movement;
+        if (rider instanceof Player) return Vec3.ZERO;
+
+        // Non-player targets get a small step-up to clear terrain while they are carried.
+        for (double lift = 0.10D; lift <= 0.30D; lift += 0.10D) {
+            Vec3 step = new Vec3(movement.x, Math.max(0.0D, movement.y) + lift, movement.z);
+            Vec3 stepMotion = step.lengthSqr() < 1.0E-6D ? Vec3.ZERO : step.normalize().scale(0.30D);
+            if (!stepMotion.equals(Vec3.ZERO) && this.level().noCollision(rider, body.move(stepMotion))) {
                 return stepMotion;
             }
         }
-        Vec3 upwardStep = new Vec3(latchVelocity.x, 0.42D, latchVelocity.z);
-        if (this.level().noCollision(rider, body.move(0.0D, 0.42D, 0.0D))) {
-            return upwardStep;
+        return Vec3.ZERO;
+    }
+
+    private void tickClientLatchRide() {
+        int riderId = this.entityData.get(LATCH_RIDER);
+        Entity rider = this.level().getEntity(riderId);
+        if (rider == null) return;
+        if (riderId != clientLatchRiderId) {
+            restoreClientLatchGravity();
+            clientLatchRiderId = riderId;
+            clientLatchPreviousNoGravity = rider.isNoGravity();
+            clientLatchPreviousNoPhysics = rider.noPhysics;
+            if (rider instanceof Player player) {
+                clientLatchPreviousPose = player.getPose();
+                clientLatchPreviousSwimming = player.isSwimming();
+            }
         }
-        return latchVelocity;
+        rider.setNoGravity(true);
+        if (rider instanceof Player player) {
+            player.noPhysics = false;
+            player.xxa = 0.0F;
+            player.zza = 0.0F;
+            player.setSwimming(true);
+            player.setPose(Pose.SWIMMING);
+            LatchSurface surface = findLatchSurface(player, player.getLookAngle().normalize());
+            if (surface == null) return;
+            latchSurfaceFace = surface.face();
+            Vec3 movement = surface.movement();
+            if (!movement.equals(Vec3.ZERO)
+                    && !this.level().noCollision(player, player.getBoundingBox().move(movement))) {
+                movement = Vec3.ZERO;
+            }
+            player.setDeltaMovement(movement);
+            this.setPos(getLatchSurfaceZipperPosition(surface, movement));
+        }
+    }
+
+    private void restoreClientLatchGravity() {
+        if (clientLatchRiderId != -1) {
+            Entity rider = this.level().getEntity(clientLatchRiderId);
+            if (rider != null) {
+                rider.setNoGravity(clientLatchPreviousNoGravity);
+                rider.noPhysics = clientLatchPreviousNoPhysics;
+                if (rider instanceof Player player) {
+                    player.setSwimming(clientLatchPreviousSwimming);
+                    player.setPose(clientLatchPreviousPose);
+                    // Clear the surface-following velocity so removal cannot leave
+                    // a client-side upward drift behind.
+                    player.setDeltaMovement(Vec3.ZERO);
+                }
+            }
+            clientLatchRiderId = -1;
+        }
+    }
+
+    private void endLatchRide(Entity rider) {
+        if (rider instanceof Player player && player.isAlive()) {
+            Vec3 safeExit = findLatchSafeExit(player);
+            if (safeExit != null) player.setPos(safeExit.x, safeExit.y, safeExit.z);
+        }
+        if (rider != null && rider.isAlive()) {
+            if (latchRiderGravitySaved) {
+                rider.setNoGravity(latchRiderPreviousNoGravity);
+                rider.noPhysics = latchRiderPreviousNoPhysics;
+                if (rider instanceof Player player) {
+                    player.setSwimming(latchRiderPreviousSwimming);
+                    player.setPose(latchRiderPreviousPose);
+                }
+            }
+            if (rider instanceof Player) {
+                // Stop all zipper carry velocity. Normal gravity takes over on
+                // the next player tick, so the rider cannot continue drifting up.
+                rider.setDeltaMovement(Vec3.ZERO);
+            } else {
+                rider.setDeltaMovement(latchVelocity.scale(1.25D));
+            }
+            rider.hurtMarked = true;
+        }
+        latchRiderGravitySaved = false;
+        latchRiderId = -1;
+        this.entityData.set(LATCH_RIDER, -1);
+        setState(STATE_LATCH_RETRACTING);
+    }
+
+    private Vec3 findLatchSafeExit(Player player) {
+        AABB bounds = player.getBoundingBox();
+        if (this.level().noCollision(null, bounds)) return player.position();
+        Vec3 look = player.getLookAngle().normalize();
+        Vec3[] directions = {
+                new Vec3(0.0D, 1.0D, 0.0D), look.scale(-1.0D), look,
+                new Vec3(1.0D, 0.0D, 0.0D), new Vec3(-1.0D, 0.0D, 0.0D),
+                new Vec3(0.0D, 0.0D, 1.0D), new Vec3(0.0D, 0.0D, -1.0D),
+                new Vec3(0.0D, -1.0D, 0.0D)
+        };
+        for (double distance = 0.5D; distance <= 8.0D; distance += 0.5D) {
+            for (Vec3 direction : directions) {
+                Vec3 offset = direction.scale(distance);
+                if (this.level().noCollision(null, bounds.move(offset))) {
+                    return player.position().add(offset);
+                }
+            }
+        }
+        return null;
+    }
+
+    private void restoreLatchRider() {
+        if (latchRiderId != -1) {
+            Entity rider = this.level().getEntity(latchRiderId);
+            if (rider != null && latchRiderGravitySaved) {
+                if (rider instanceof Player player && player.isAlive()) {
+                    Vec3 safeExit = findLatchSafeExit(player);
+                    if (safeExit != null) player.setPos(safeExit.x, safeExit.y, safeExit.z);
+                }
+                rider.setNoGravity(latchRiderPreviousNoGravity);
+                rider.noPhysics = latchRiderPreviousNoPhysics;
+                if (rider instanceof Player player) {
+                    player.setSwimming(latchRiderPreviousSwimming);
+                    player.setPose(latchRiderPreviousPose);
+                }
+            }
+        }
+        latchRiderGravitySaved = false;
+        latchRiderId = -1;
+        this.entityData.set(LATCH_RIDER, -1);
     }
 
     public static final float BITE_DAMAGE = 2.0F;
@@ -1554,12 +1839,17 @@ public class ZipperEntity extends Entity {
 
     @Override
     public void remove(RemovalReason reason) {
-        if (!this.level().isClientSide() && reason.shouldDestroy()) {
-            releaseSwallowed();
-            if (getState() == STATE_HIDING) {
-                Player owner = getOwnerPlayer();
-                if (owner != null) {
-                    restoreHidingOwner(owner);
+        if (this.level().isClientSide()) {
+            // The client may receive entity removal without a final retracting tick.
+            // Always restore local player gravity/pose before the zipper vanishes.
+            restoreClientLatchGravity();
+        } else {
+            if (latchRiderId != -1) restoreLatchRider();
+            if (reason.shouldDestroy()) {
+                releaseSwallowed();
+                if (getState() == STATE_HIDING) {
+                    Player owner = getOwnerPlayer();
+                    if (owner != null) restoreHidingOwner(owner);
                 }
             }
         }
@@ -1625,6 +1915,16 @@ public class ZipperEntity extends Entity {
         latchVelocity = new Vec3(tag.getDouble("latchVelocityX"), tag.getDouble("latchVelocityY"),
                 tag.getDouble("latchVelocityZ"));
         latchRiderId = tag.getInt("latchRiderId");
+        this.entityData.set(LATCH_RIDER, latchRiderId);
+        latchRiderPreviousNoGravity = tag.getBoolean("latchRiderPreviousNoGravity");
+        latchRiderPreviousNoPhysics = tag.getBoolean("latchRiderPreviousNoPhysics");
+        latchRiderGravitySaved = tag.getBoolean("latchRiderGravitySaved");
+        int previousPose = tag.getInt("latchRiderPreviousPose");
+        Pose[] poses = Pose.values();
+        latchRiderPreviousPose = previousPose >= 0 && previousPose < poses.length
+                ? poses[previousPose] : Pose.STANDING;
+        latchRiderPreviousSwimming = tag.getBoolean("latchRiderPreviousSwimming");
+        latchSurfaceFace = Direction.from3DDataValue(tag.getInt("latchSurfaceFace"));
         mineDelay = tag.getInt("mineDelay");
         vanishOnMine = tag.getBoolean("vanishOnMine");
         this.entityData.set(MINI, tag.getBoolean("mini"));
@@ -1680,6 +1980,12 @@ public class ZipperEntity extends Entity {
         tag.putDouble("latchVelocityY", latchVelocity.y);
         tag.putDouble("latchVelocityZ", latchVelocity.z);
         tag.putInt("latchRiderId", latchRiderId);
+        tag.putBoolean("latchRiderPreviousNoGravity", latchRiderPreviousNoGravity);
+        tag.putBoolean("latchRiderPreviousNoPhysics", latchRiderPreviousNoPhysics);
+        tag.putBoolean("latchRiderGravitySaved", latchRiderGravitySaved);
+        tag.putInt("latchRiderPreviousPose", latchRiderPreviousPose.ordinal());
+        tag.putBoolean("latchRiderPreviousSwimming", latchRiderPreviousSwimming);
+        tag.putInt("latchSurfaceFace", latchSurfaceFace.get3DDataValue());
         tag.putInt("mineDelay", mineDelay);
         tag.putBoolean("vanishOnMine", vanishOnMine);
         tag.putBoolean("mini", isMini());

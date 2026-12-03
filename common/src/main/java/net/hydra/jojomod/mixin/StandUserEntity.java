@@ -2743,7 +2743,7 @@ public abstract class StandUserEntity extends Entity implements StandUser, IStic
 
     @Override
     public void roundabout$setStickyFingersDismemberment(int mask) {
-        ((LivingEntity) (Object) this).getEntityData().set(ROUNDABOUT$STICKY_DISMEMBERMENT, mask & 31);
+        ((LivingEntity) (Object) this).getEntityData().set(ROUNDABOUT$STICKY_DISMEMBERMENT, mask & 63);
     }
 
     @Override
@@ -3001,6 +3001,26 @@ public abstract class StandUserEntity extends Entity implements StandUser, IStic
             cancellable = true, require = 0)
     private void roundabout$denyAttacksWithoutArms(DamageSource source, float amount,
                                                    CallbackInfoReturnable<Boolean> cir) {
+        if (((StandUser) this).roundabout$getStandPowers() instanceof PowersStickyFingers sticky
+                && (sticky.isSelfDisassembled() || roundabout$getStickyFingersDismemberment() != 0)
+                && (source.getDirectEntity() instanceof net.minecraft.world.entity.projectile.Projectile
+                || source.is(DamageTypeTags.IS_PROJECTILE)
+                || source.is(ModDamageTypes.BULLET)
+                || source.is(ModDamageTypes.SNIPER_BULLET)
+                || source.is(ModDamageTypes.STAND)
+                || source.is(ModDamageTypes.STAND_BRAWL)
+                || source.is(ModDamageTypes.STAND_FIRE)
+                || source.is(ModDamageTypes.ICE_SHATTER)
+                || source.is(ModDamageTypes.STAND_RUSH)
+                || source.is(ModDamageTypes.PENETRATING_STAND)
+                || source.is(ModDamageTypes.EXPLOSIVE_STAND)
+                || source.is(ModDamageTypes.STAR_FINGER)
+                || source.is(ModDamageTypes.CROSSFIRE)
+                || source.is(ModDamageTypes.GO_BEYOND)
+                || source.is(ModDamageTypes.D4C_COLLISION))) {
+            cir.setReturnValue(false);
+            return;
+        }
         if (PowersStickyFingers.redirectGraftedLimbDamage((LivingEntity) (Object) this, source, amount)) {
             cir.setReturnValue(true);
             return;
@@ -3010,6 +3030,14 @@ public abstract class StandUserEntity extends Entity implements StandUser, IStic
         if (attacker instanceof LivingEntity livingAttacker
                 && PowersStickyFingers.hasBothArmsRemoved(livingAttacker)) {
             cir.setReturnValue(false);
+        }
+    }
+
+    @Inject(method = "heal(F)V", at = @At("HEAD"), cancellable = true, require = 0)
+    private void roundabout$blockHealingDuringStickyDisassembly(float amount, CallbackInfo ci) {
+        if (((StandUser) this).roundabout$getStandPowers() instanceof PowersStickyFingers sticky
+                && sticky.isSelfDisassembled()) {
+            ci.cancel();
         }
     }
 

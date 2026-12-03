@@ -26,6 +26,8 @@ public class StickyFingersFistEntity extends ThrowableItemProjectile {
             StickyFingersFistEntity.class, EntityDataSerializers.FLOAT);
     private static final EntityDataAccessor<Boolean> LATCHED = SynchedEntityData.defineId(
             StickyFingersFistEntity.class, EntityDataSerializers.BOOLEAN);
+    private static final EntityDataAccessor<Boolean> PULL_MODE = SynchedEntityData.defineId(
+            StickyFingersFistEntity.class, EntityDataSerializers.BOOLEAN);
     private int latchedTicks;
     private Vec3 launchOrigin;
 
@@ -57,10 +59,15 @@ public class StickyFingersFistEntity extends ThrowableItemProjectile {
         super.defineSynchedData();
         this.entityData.define(FLIGHT_DISTANCE, 0.0F);
         this.entityData.define(LATCHED, false);
+        this.entityData.define(PULL_MODE, false);
     }
 
     public boolean isLatched() {
         return this.entityData.get(LATCHED);
+    }
+
+    public void setPullMode(boolean pullMode) {
+        this.entityData.set(PULL_MODE, pullMode);
     }
 
     @Override
@@ -109,12 +116,17 @@ public class StickyFingersFistEntity extends ThrowableItemProjectile {
             if (damaged) {
                 if (attacker instanceof StandUser standUser
                         && standUser.roundabout$getStandPowers() instanceof PowersStickyFingers powers) {
-                    powers.addTag(living);
+                    powers.addFistTag(living);
                     powers.applyConfiguredAttackDismemberment(living);
                 }
-                // Stronger inward impulse makes the special pull variant feel distinct from a normal hit.
-                Vec3 pull = attacker.position().subtract(living.position()).normalize().scale(0.90D);
-                living.push(pull.x, Math.max(0.22D, pull.y), pull.z);
+                Vec3 impulse;
+                if (this.entityData.get(PULL_MODE)) {
+                    impulse = attacker.position().subtract(living.position()).normalize().scale(0.90D);
+                    living.push(impulse.x, Math.max(0.22D, impulse.y), impulse.z);
+                } else {
+                    impulse = living.position().subtract(attacker.position()).normalize().scale(0.65D);
+                    living.push(impulse.x, 0.18D, impulse.z);
+                }
                 living.hurtMarked = true;
             }
         }

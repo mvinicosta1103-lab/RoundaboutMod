@@ -1247,7 +1247,9 @@ public class ClientUtil {
      * A generalized packet for sending ints to the client. Context is what to do with the data int
      */
     public static void handleIntPacketS2C(Player player, int data, byte context) {
-        if (context == 1) {
+        if (context == PacketDataIndex.S2C_STICKY_COLOR_SHIFT) {
+            startStickyColorShiftShader(data);
+        } else if (context == 1) {
             ((StandUser) player).roundabout$setGasolineTime(data);
         } else if (context == PacketDataIndex.S2C_POWER_INVENTORY) {
             checkthisdat = data;
@@ -1448,6 +1450,7 @@ public class ClientUtil {
         return 0;
     }
     public static float GameTimeStart = 0;
+    private static int stickyColorShiftEndTick = -1;
     public static float PlayerTickStart = 0;
     public static float D4CTickStart = 0;
     public static float D4CTickStart2 = 0;
@@ -1494,6 +1497,7 @@ public class ClientUtil {
         return PowerTypes.isExistentiallyElsewhere(getPlayer()) && PowerTypes.isInD4CWorld(getPlayer());
     }
     public static boolean canEpitaphRenderShader() {
+        if (isStickyColorShiftShaderActive()) return true;
         if (ConfigManager.getClientConfig().generalSettings.alternateEpitaph){
             return false;
         }
@@ -1501,6 +1505,22 @@ public class ClientUtil {
             return true;
         }
         return false;
+    }
+
+    public static void startStickyColorShiftShader(int durationTicks) {
+        LocalPlayer player = Minecraft.getInstance().player;
+        if (player == null) return;
+        GameTimeStart = player.tickCount;
+        stickyColorShiftEndTick = player.tickCount + Math.max(0, durationTicks);
+    }
+
+    public static boolean isStickyColorShiftShaderActive() {
+        LocalPlayer player = Minecraft.getInstance().player;
+        return player != null && stickyColorShiftEndTick > player.tickCount;
+    }
+
+    public static float getStickyColorShiftShaderEndTick() {
+        return isStickyColorShiftShaderActive() ? stickyColorShiftEndTick : Float.MAX_VALUE;
     }
     public static boolean checkIfClientCanSeeMobsForWindVision() {
 
