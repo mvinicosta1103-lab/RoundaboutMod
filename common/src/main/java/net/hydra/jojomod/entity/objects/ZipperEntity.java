@@ -84,6 +84,7 @@ public class ZipperEntity extends Entity {
     public static final int OPEN_ANIM_TICKS = 8;
     /** Zipper time before it retracts (20 ticks = 1 second) **/
     public static final int CLOSE_ANIM_TICKS = 20;
+    public static final int REJOIN_TICKS = ZipperSpaceBlockEntity.RETURN_ANIMATION_TICKS + 2;
     private static final int LATCH_ARM_TICKS = 20;
     private static final int LATCH_READY_TICKS = 400;
     private static final int LATCH_RIDE_TICKS = 20; // Retained for short non-player rides.
@@ -112,6 +113,8 @@ public class ZipperEntity extends Entity {
             EntityDataSerializers.INT);
     protected static final EntityDataAccessor<Integer> LATCH_RIDER = SynchedEntityData.defineId(ZipperEntity.class,
             EntityDataSerializers.INT);
+    protected static final EntityDataAccessor<Boolean> HOLLOW = SynchedEntityData.defineId(ZipperEntity.class,
+            EntityDataSerializers.BOOLEAN);
 
     protected UUID ownerUUID = null;
     protected BlockPos anchor = BlockPos.ZERO;
@@ -185,6 +188,7 @@ public class ZipperEntity extends Entity {
         zipper.pairedPassageExit = true;
         zipper.pairedSourceAnchor = sourceAnchor;
         zipper.pendingOpenAction = OPEN_ACTION_PASSAGE_EXIT;
+        zipper.entityData.set(HOLLOW, true);
         zipper.setState(STATE_OPENING);
         return zipper;
     }
@@ -193,6 +197,7 @@ public class ZipperEntity extends Entity {
         this.pairedPassageExit = true;
         this.pairedSourceAnchor = sourceAnchor;
         this.pendingOpenAction = OPEN_ACTION_PASSAGE_EXIT;
+        this.entityData.set(HOLLOW, true);
         this.setState(STATE_OPENING);
     }
 
@@ -238,6 +243,7 @@ public class ZipperEntity extends Entity {
         this.entityData.define(ANCHOR, BlockPos.ZERO);
         this.entityData.define(BASE_Y, 0);
         this.entityData.define(LATCH_RIDER, -1);
+        this.entityData.define(HOLLOW, false);
     }
 
     public int getState() {
@@ -256,6 +262,21 @@ public class ZipperEntity extends Entity {
 
     public boolean isMini() {
         return this.entityData.get(MINI);
+    }
+
+    public boolean isHollow() {
+        return this.entityData.get(HOLLOW);
+    }
+
+    public boolean isArtHidden() {
+        if (!isHollow()) {
+            return false;
+        }
+        int state = getState();
+        if (state == STATE_TUNNEL || state == STATE_OPENING) {
+            return true;
+        }
+        return state == STATE_CLOSING && this.tickCount - getStateStart() < REJOIN_TICKS;
     }
 
     public BlockPos getAnchor() {
@@ -336,7 +357,7 @@ public class ZipperEntity extends Entity {
     }
 
     public MergeRenderLayout getMergeRenderLayout(float baseHalfWidth, float baseLength,
-                                                   boolean geometryStartsAtBase) {
+                                                  boolean geometryStartsAtBase) {
         Direction face = getFace();
         double localXAxisX = face.getAxis() == Direction.Axis.Y ? 1.0D : face.getCounterClockWise().getStepX();
         double localXAxisZ = face.getAxis() == Direction.Axis.Y ? 0.0D : face.getCounterClockWise().getStepZ();
@@ -453,10 +474,12 @@ public class ZipperEntity extends Entity {
         }
         // Keep this path limited to cells that still have a zipper entity.
         Set<ZipperPathCell> path = new HashSet<>(actual);
-        int originU = anchor.getX() * localX.getStepX() + anchor.getZ() * localX.getStepZ();
+        BlockPos originAnchor = getAnchor();
+        int originBaseY = getBaseY();
+        int originU = originAnchor.getX() * localX.getStepX() + originAnchor.getZ() * localX.getStepZ();
         List<ZipperPathCell> relative = new ArrayList<>();
         for (ZipperPathCell cell : path) {
-            relative.add(new ZipperPathCell(cell.u() - originU, cell.v() - baseY));
+            relative.add(new ZipperPathCell(cell.u() - originU, cell.v() - originBaseY));
         }
         relative.sort(Comparator.comparingInt(ZipperPathCell::u).thenComparingInt(ZipperPathCell::v));
         return relative;
@@ -572,34 +595,43 @@ public class ZipperEntity extends Entity {
         if (FACE.equals(key) || MINI.equals(key)) {
             this.refreshDimensions();
         }
+        if (ANCHOR.equals(key)) {
+            this.anchor = this.entityData.get(ANCHOR);
+        } else if (BASE_Y.equals(key)) {
+            this.baseY = this.entityData.get(BASE_Y);
+        }
         super.onSyncedDataUpdated(key);
     }
 
     public Vec3 computeSurfacePos() {
         Direction face = getFace();
-        double cx = anchor.getX() + 0.5D;
-        double cz = anchor.getZ() + 0.5D;
+        BlockPos anchorPos = getAnchor();
+        int baseYValue = getBaseY();
+        double cx = anchorPos.getX() + 0.5D;
+        double cz = anchorPos.getZ() + 0.5D;
         if (face == Direction.UP) {
-            return new Vec3(cx, anchor.getY() + 1.01D, cz);
+            return new Vec3(cx, anchorPos.getY() + 1.01D, cz);
         }
         if (face == Direction.DOWN) {
-            return new Vec3(cx, anchor.getY() - 0.21D, cz);
+            return new Vec3(cx, anchorPos.getY() - 0.21D, cz);
         }
-        return new Vec3(cx + face.getStepX() * 0.51D, baseY + 0.5D,
+        return new Vec3(cx + face.getStepX() * 0.51D, baseYValue + 0.5D,
                 cz + face.getStepZ() * 0.51D);
     }
 
     public Vec3 getHidePos() {
         Direction face = getFace();
-        double cx = anchor.getX() + 0.5D;
-        double cz = anchor.getZ() + 0.5D;
+        BlockPos anchorPos = getAnchor();
+        int baseYValue = getBaseY();
+        double cx = anchorPos.getX() + 0.5D;
+        double cz = anchorPos.getZ() + 0.5D;
         if (face == Direction.UP) {
-            return new Vec3(cx, anchor.getY() + 1.0D, cz);
+            return new Vec3(cx, anchorPos.getY() + 1.0D, cz);
         }
         if (face == Direction.DOWN) {
-            return new Vec3(cx, anchor.getY() - 2.0D, cz);
+            return new Vec3(cx, anchorPos.getY() - 2.0D, cz);
         }
-        return new Vec3(cx + face.getStepX(), baseY, cz + face.getStepZ());
+        return new Vec3(cx + face.getStepX(), baseYValue, cz + face.getStepZ());
     }
 
     @Override
@@ -711,7 +743,7 @@ public class ZipperEntity extends Entity {
             //computed before close() so the whole connected group is still found
             for (BlockPos pos : computeMergedTunnel()) {
                 if (serverLevel.getBlockEntity(pos) instanceof ZipperSpaceBlockEntity space) {
-                    space.closeSoon(CLOSE_ANIM_TICKS - ZipperSpaceBlockEntity.RETURN_ANIMATION_TICKS);
+                    space.closeSoon(0);
                 }
             }
         }
@@ -1120,8 +1152,7 @@ public class ZipperEntity extends Entity {
                         : isOnEntrancePlane(pos, member.getAnchor(), member.getFace()));
                 BlockPos portalExit = route.portal() && pos.equals(member.getAnchor()) ? route.exitBlock() : null;
                 if (be instanceof ZipperSpaceBlockEntity space) {
-                    space.setup(original, TUNNEL_TICKS + CLOSE_ANIM_TICKS
-                                    - ZipperSpaceBlockEntity.RETURN_ANIMATION_TICKS,
+                    space.setup(original, TUNNEL_TICKS,
                             entrance, member.getFace(), route.passThrough(), portalExit);
                 }
                 opened++;
@@ -1136,6 +1167,9 @@ public class ZipperEntity extends Entity {
             return;
         }
         releaseOwnerSwallowedAtExit(owner);
+        for (ZipperEntity member : members) {
+            member.entityData.set(HOLLOW, true);
+        }
         setUnzipGroupState(STATE_TUNNEL, 0);
         serverLevel.playSound(null, this.blockPosition(), ModSounds.SF_ZIPPER_BREAK_EVENT,
                 SoundSource.PLAYERS, 1.2F, 0.9F);
@@ -1402,7 +1436,7 @@ public class ZipperEntity extends Entity {
             for (ZipperEntity member : getUnzipGroup()) sourceAnchors.add(member.getAnchor());
             for (BlockPos pos : computeMergedTunnel()) {
                 if (serverLevel.getBlockEntity(pos) instanceof ZipperSpaceBlockEntity space) {
-                    space.closeSoon(CLOSE_ANIM_TICKS - ZipperSpaceBlockEntity.RETURN_ANIMATION_TICKS);
+                    space.closeSoon(0);
                 }
             }
             if (getOwnerUUID() != null) {
@@ -1540,9 +1574,10 @@ public class ZipperEntity extends Entity {
                 }
             }
             case STATE_CLOSING -> {
-                if (stateTicks >= CLOSE_ANIM_TICKS) {
+                if (stateTicks >= (isHollow() ? CLOSE_ANIM_TICKS + REJOIN_TICKS : CLOSE_ANIM_TICKS)) {
                     if (retainAfterClose) {
                         retainAfterClose = false;
+                        this.entityData.set(HOLLOW, false);
                         setState(STATE_NEUTRAL);
                     } else {
                         this.discard();

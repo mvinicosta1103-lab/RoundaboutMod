@@ -54,7 +54,8 @@ public class ZipperRenderer extends EntityRenderer<ZipperEntity> {
                                 double cameraX, double cameraY, double cameraZ) {
         if (entity.getMergedRenderLeader() != entity
                 || entity.getState() == ZipperEntity.STATE_HIDING
-                || entity.isHiddenFromLocalPlayer()) {
+                || entity.isHiddenFromLocalPlayer()
+                || entity.isArtHidden()) {
             return false;
         }
         if (super.shouldRender(entity, frustum, cameraX, cameraY, cameraZ)) return true;
@@ -82,7 +83,13 @@ public class ZipperRenderer extends EntityRenderer<ZipperEntity> {
                 || entity.isHiddenFromLocalPlayer()) {
             return;
         }
+        if (entity.isArtHidden()) {
+            return;
+        }
         float rawAge = entity.tickCount - entity.getStateStart() + partialTicks;
+        if (entity.isHollow() && state == ZipperEntity.STATE_CLOSING) {
+            rawAge = Math.max(0.0F, rawAge - ZipperEntity.REJOIN_TICKS);
+        }
         if (state == ZipperEntity.STATE_MINING && rawAge < 0.0F) {
             return;
         }
@@ -100,7 +107,7 @@ public class ZipperRenderer extends EntityRenderer<ZipperEntity> {
             case ZipperEntity.STATE_CLOSING -> open = 1.0F;
             case ZipperEntity.STATE_STORAGE -> open = 0.0F;
             case ZipperEntity.STATE_LATCH_ARMING, ZipperEntity.STATE_LATCH_READY,
-                    ZipperEntity.STATE_LATCH_RIDING, ZipperEntity.STATE_LATCH_RETRACTING -> open = 0.0F;
+                 ZipperEntity.STATE_LATCH_RIDING, ZipperEntity.STATE_LATCH_RETRACTING -> open = 0.0F;
             default -> open = Mth.clamp(age / ZipperEntity.OPEN_ANIM_TICKS, 0.0F, 1.0F);
         }
         open = open * open * (3.0F - 2.0F * open);
@@ -116,7 +123,7 @@ public class ZipperRenderer extends EntityRenderer<ZipperEntity> {
         float widthScale = 1.0F;
         float lengthScale = 1.0F;
         Entity vehicle = entity.getVehicle();
-        
+
         poseStack.pushPose();
         if (flat) {
             poseStack.mulPose(Axis.XP.rotationDegrees(face == Direction.UP ? -90.0F : 90.0F));
@@ -196,7 +203,7 @@ public class ZipperRenderer extends EntityRenderer<ZipperEntity> {
     }
 
     private static SpriteFrame getSpriteFrame(ZipperEntity entity, int state, float age,
-                                               float open, float partialTicks) {
+                                              float open, float partialTicks) {
         if (state == ZipperEntity.STATE_NEUTRAL
                 || state == ZipperEntity.STATE_LATCH_ARMING
                 || state == ZipperEntity.STATE_LATCH_READY
@@ -322,7 +329,7 @@ public class ZipperRenderer extends EntityRenderer<ZipperEntity> {
                 ? ZipperSpriteAtlas.UNZIP_SMALL_CLOSE : ZipperSpriteAtlas.UNZIP_SMALL_OPEN;
         int frame = state == ZipperEntity.STATE_CLOSING
                 ? ZipperSpriteAtlas.frameAtProgress(Mth.clamp(age / ZipperEntity.CLOSE_ANIM_TICKS,
-                        0.0F, 1.0F), sprite)
+                0.0F, 1.0F), sprite)
                 : ZipperSpriteAtlas.frameAtProgress(open, sprite);
 
         for (ZipperEntity neighbor : entity.getConnectedZippers()) {
