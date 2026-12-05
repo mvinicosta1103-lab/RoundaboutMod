@@ -92,7 +92,6 @@ public class ZipperEntity extends Entity {
     public static final int TUNNEL_DEPTH_FLOOR = 3;
     public static final int MAX_SWALLOWED = 3;
     private static final double LATCH_SURFACE_SPEED = 0.48D;
-    private static final int MAX_CONNECTED_ZIPPERS = 64;
     private static final int MAX_WALL_SCAN = 32;
     private static final int MAX_OPENING_WALL_DEPTH = 3;
     private static final int DIRECT_PASSAGE_MAX_THICKNESS = 3;
@@ -289,13 +288,10 @@ public class ZipperEntity extends Entity {
         List<ZipperEntity> pending = new ArrayList<>();
         found.add(this);
         pending.add(this);
-        for (int index = 0; index < pending.size() && found.size() < MAX_CONNECTED_ZIPPERS; index++) {
+        for (int index = 0; index < pending.size(); index++) {
             ZipperEntity current = pending.get(index);
             AABB search = current.getBoundingBox().inflate(2.1D);
             for (ZipperEntity candidate : this.level().getEntitiesOfClass(ZipperEntity.class, search)) {
-                if (found.size() >= MAX_CONNECTED_ZIPPERS) {
-                    break;
-                }
                 if (!found.contains(candidate) && (!sameFaceOnly || current.getFace() == candidate.getFace())
                         && canConnectTo(current, candidate)) {
                     found.add(candidate);
@@ -304,7 +300,10 @@ public class ZipperEntity extends Entity {
             }
         }
         List<ZipperEntity> result = new ArrayList<>(found);
-        result.sort(Comparator.comparingInt(Entity::getId));
+        result.sort(Comparator.comparingInt((ZipperEntity zipper) -> zipper.getAnchor().getX())
+                .thenComparingInt(zipper -> zipper.getAnchor().getY())
+                .thenComparingInt(zipper -> zipper.getAnchor().getZ())
+                .thenComparingInt(Entity::getId));
         return result;
     }
 

@@ -52,16 +52,10 @@ public class ZipperRenderer extends EntityRenderer<ZipperEntity> {
     @Override
     public boolean shouldRender(ZipperEntity entity, Frustum frustum,
                                 double cameraX, double cameraY, double cameraZ) {
-        boolean renderWallZippersIndividually = entity.getFace().getAxis() != Direction.Axis.Y
-                && entity.getVehicle() == null;
-        if ((!renderWallZippersIndividually && entity.getMergedRenderLeader() != entity)
+        if (entity.getMergedRenderLeader() != entity
                 || entity.getState() == ZipperEntity.STATE_HIDING
-                || entity.getState() == ZipperEntity.STATE_TUNNEL
                 || entity.isHiddenFromLocalPlayer()) {
             return false;
-        }
-        if (renderWallZippersIndividually) {
-            return super.shouldRender(entity, frustum, cameraX, cameraY, cameraZ);
         }
         if (super.shouldRender(entity, frustum, cameraX, cameraY, cameraZ)) return true;
 
@@ -80,13 +74,11 @@ public class ZipperRenderer extends EntityRenderer<ZipperEntity> {
     @Override
     public void render(ZipperEntity entity, float yaw, float partialTicks, PoseStack poseStack,
                        MultiBufferSource buffer, int light) {
-        boolean renderWallZippersIndividually = entity.getFace().getAxis() != Direction.Axis.Y
-                && entity.getVehicle() == null;
-        if (!renderWallZippersIndividually && entity.getMergedRenderLeader() != entity) {
+        if (entity.getMergedRenderLeader() != entity) {
             return;
         }
         int state = entity.getState();
-        if (state == ZipperEntity.STATE_HIDING || state == ZipperEntity.STATE_TUNNEL
+        if (state == ZipperEntity.STATE_HIDING
                 || entity.isHiddenFromLocalPlayer()) {
             return;
         }
@@ -115,17 +107,14 @@ public class ZipperRenderer extends EntityRenderer<ZipperEntity> {
 
         Direction face = entity.getFace();
         boolean flat = face.getAxis() == Direction.Axis.Y && entity.getVehicle() == null;
-        // Surface zippers occupy one block. The previous two-block wall sprite
-        // overlapped its neighbors, making a removed middle segment look intact.
-        float baseLength = (flat || entity.isMini() || renderWallZippersIndividually) ? 1.0F : 2.0F;
-        // Imported art is 16x48: retain its 1:3 width-to-length ratio on surfaces.
-        float baseHalfWidth = baseLength / 6.0F;
-        ZipperEntity.MergeRenderLayout layout = renderWallZippersIndividually
-                ? new ZipperEntity.MergeRenderLayout(0.0F, 0.0F, baseHalfWidth * 2.0F, baseLength, 0.0F)
-                : entity.getMergeRenderLayout(baseHalfWidth, baseLength, true);
+        boolean storageSprite = state == ZipperEntity.STATE_MINING;
+        float baseLength = 1.0F;
+        float baseHalfWidth = storageSprite ? baseLength / 6.0F : 0.5F;
+        ZipperEntity.MergeRenderLayout layout = new ZipperEntity.MergeRenderLayout(
+                0.0F, 0.0F, baseHalfWidth * 2.0F, baseLength, 0.0F);
         float length = layout.length();
-        float widthScale = layout.width() / (baseHalfWidth * 2.0F);
-        float lengthScale = length / baseLength;
+        float widthScale = 1.0F;
+        float lengthScale = 1.0F;
         Entity vehicle = entity.getVehicle();
         
         poseStack.pushPose();
@@ -140,10 +129,11 @@ public class ZipperRenderer extends EntityRenderer<ZipperEntity> {
         }
         renderCrossFaceLinks(entity, state, age, open, poseStack, buffer, light);
         int dimensionFrame = ((int) ((entity.tickCount + partialTicks) / 2.0F)) % DIMENSION_FRAME_COUNT;
-        if (flat) {
-            List<ZipperEntity.ZipperPathCell> path = entity.getMergedFloorPath();
+        if (vehicle == null && !entity.isMini()) {
+            List<ZipperEntity.ZipperPathCell> path = flat
+                    ? entity.getMergedFloorPath() : entity.getMergedWallPath();
             if (path.size() > 1) {
-                renderFloorPath(path, open, state, state == ZipperEntity.STATE_CLOSING ? age : -1.0F,
+                renderSurfacePath(path, open, state, state == ZipperEntity.STATE_CLOSING ? age : -1.0F,
                         entity.tickCount, partialTicks, light, poseStack, buffer);
                 poseStack.popPose();
                 super.render(entity, yaw, partialTicks, poseStack, buffer, light);
@@ -155,21 +145,6 @@ public class ZipperRenderer extends EntityRenderer<ZipperEntity> {
 
         SpriteFrame spriteFrame = getSpriteFrame(entity, state, age, open, partialTicks);
         if (spriteFrame != null) {
-            if (state == ZipperEntity.STATE_TUNNEL) {
-                ZipperSpriteAtlas.Sprite dimension = ZipperSpriteAtlas.DIMENSION_LOOP;
-                int frame = ZipperSpriteAtlas.loopFrame(entity.tickCount, partialTicks, dimension, 1);
-                spriteFrame = new SpriteFrame(ZipperSpriteAtlas.UNZIP_OPEN,
-                        ZipperSpriteAtlas.UNZIP_OPEN.frameCount() - 1);
-                ZipperSpriteAtlas.drawRegion(ZipperSpriteAtlas.buffer(buffer, dimension), poseStack.last(),
-                        dimension, frame, 4.0F, 12.0F, -layout.width() / 4.0F, 0.02F,
-                        layout.width() / 4.0F, length - 0.02F, 0.02F, light);
-                VertexConsumer zipperConsumer = ZipperSpriteAtlas.buffer(buffer, spriteFrame.sprite());
-                ZipperSpriteAtlas.draw(zipperConsumer, poseStack.last(), spriteFrame.sprite(), spriteFrame.frame(),
-                        -layout.width() / 2.0F, 0.0F, layout.width() / 2.0F, length, 0.03F, light);
-                poseStack.popPose();
-                super.render(entity, yaw, partialTicks, poseStack, buffer, light);
-                return;
-            }
             VertexConsumer spriteConsumer = ZipperSpriteAtlas.buffer(buffer, spriteFrame.sprite());
             ZipperSpriteAtlas.draw(spriteConsumer, poseStack.last(), spriteFrame.sprite(), spriteFrame.frame(),
                     -layout.width() / 2.0F, 0.0F, layout.width() / 2.0F, length,
@@ -227,21 +202,21 @@ public class ZipperRenderer extends EntityRenderer<ZipperEntity> {
                 || state == ZipperEntity.STATE_LATCH_READY
                 || state == ZipperEntity.STATE_LATCH_RIDING
                 || state == ZipperEntity.STATE_LATCH_RETRACTING) {
-            return new SpriteFrame(ZipperSpriteAtlas.UNZIP_OPEN, 0);
+            return new SpriteFrame(ZipperSpriteAtlas.UNZIP_SMALL_OPEN, 0);
         }
         if (state == ZipperEntity.STATE_OPENING) {
-            return new SpriteFrame(ZipperSpriteAtlas.UNZIP_OPEN,
-                    ZipperSpriteAtlas.frameAtProgress(open, ZipperSpriteAtlas.UNZIP_OPEN));
+            return new SpriteFrame(ZipperSpriteAtlas.UNZIP_SMALL_OPEN,
+                    ZipperSpriteAtlas.frameAtProgress(open, ZipperSpriteAtlas.UNZIP_SMALL_OPEN));
         }
         if (state == ZipperEntity.STATE_TUNNEL) {
-            return new SpriteFrame(ZipperSpriteAtlas.DIMENSION_LOOP,
+            return new SpriteFrame(ZipperSpriteAtlas.DIMENSION_SMALL_LOOP,
                     ZipperSpriteAtlas.loopFrame(entity.tickCount, partialTicks,
-                            ZipperSpriteAtlas.DIMENSION_LOOP, 2));
+                            ZipperSpriteAtlas.DIMENSION_SMALL_LOOP, 2));
         }
         if (state == ZipperEntity.STATE_CLOSING) {
             float progress = Mth.clamp(age / ZipperEntity.CLOSE_ANIM_TICKS, 0.0F, 1.0F);
-            return new SpriteFrame(ZipperSpriteAtlas.UNZIP_CLOSE,
-                    ZipperSpriteAtlas.frameAtProgress(progress, ZipperSpriteAtlas.UNZIP_CLOSE));
+            return new SpriteFrame(ZipperSpriteAtlas.UNZIP_SMALL_CLOSE,
+                    ZipperSpriteAtlas.frameAtProgress(progress, ZipperSpriteAtlas.UNZIP_SMALL_CLOSE));
         }
         if (state == ZipperEntity.STATE_MINING) {
             if (age < ZipperEntity.OPEN_ANIM_TICKS) {
@@ -254,15 +229,43 @@ public class ZipperRenderer extends EntityRenderer<ZipperEntity> {
         return null;
     }
 
-    private static void renderFloorPath(List<ZipperEntity.ZipperPathCell> path, float open, int state,
-                                        float closeAge, int tick, float partialTicks, int light,
-                                        PoseStack poseStack, MultiBufferSource buffers) {
+    private static void renderSurfacePath(List<ZipperEntity.ZipperPathCell> path, float open, int state,
+                                          float closeAge, int tick, float partialTicks, int light,
+                                          PoseStack poseStack, MultiBufferSource buffers) {
         Set<ZipperEntity.ZipperPathCell> cells = new HashSet<>(path);
         List<ZipperEntity.ZipperPathCell> ordered = new ArrayList<>(cells);
         ordered.sort(ZipperRenderer::comparePathCells);
 
-        // Keep one tile centered on every zipper's own anchor block. Neighbor links
-        // only determine the tile direction; they must never merge/recenter the art.
+        if (isThreeBlockLine(ordered)) {
+            ZipperSpriteAtlas.Sprite sprite;
+            int frame;
+            if (closeAge >= 0.0F) {
+                sprite = ZipperSpriteAtlas.UNZIP_BIG_CLOSE;
+                float progress = 1.0F - Mth.clamp(closeAge / ZipperEntity.CLOSE_ANIM_TICKS, 0.0F, 1.0F);
+                frame = ZipperSpriteAtlas.frameAtProgress(progress, sprite);
+            } else if (state == ZipperEntity.STATE_TUNNEL) {
+                sprite = ZipperSpriteAtlas.DIMENSION_BIG_LOOP;
+                frame = ZipperSpriteAtlas.loopFrame(tick, partialTicks, sprite, 2);
+            } else {
+                sprite = ZipperSpriteAtlas.UNZIP_BIG_OPEN;
+                frame = ZipperSpriteAtlas.frameAtProgress(open, sprite);
+            }
+            double centerU = ordered.stream().mapToInt(ZipperEntity.ZipperPathCell::u).average().orElse(0.0D);
+            double centerV = ordered.stream().mapToInt(ZipperEntity.ZipperPathCell::v).average().orElse(0.0D);
+            ZipperEntity.ZipperPathCell a = ordered.get(0);
+            ZipperEntity.ZipperPathCell b = ordered.get(1);
+            float angle = (float) Math.toDegrees(Math.atan2(-(b.u() - a.u()), b.v() - a.v()));
+            poseStack.pushPose();
+            poseStack.translate(centerU, centerV, 0.0D);
+            poseStack.mulPose(Axis.ZP.rotationDegrees(angle));
+            VertexConsumer consumer = ZipperSpriteAtlas.buffer(buffers, sprite);
+            ZipperSpriteAtlas.draw(consumer, poseStack.last(), sprite, frame,
+                    -0.5F, -1.5F, 0.5F, 1.5F, 0.025F, light);
+            poseStack.popPose();
+            return;
+        }
+
+        // Short or bent paths keep one square sprite centered on each zipper block.
         for (int index = 0; index < ordered.size(); index++) {
             ZipperEntity.ZipperPathCell cell = ordered.get(index);
             ZipperEntity.ZipperPathCell neighbor = null;
@@ -281,37 +284,33 @@ public class ZipperRenderer extends EntityRenderer<ZipperEntity> {
             ZipperSpriteAtlas.Sprite sprite;
             int spriteFrame;
             if (closeAge >= 0.0F) {
-                sprite = ZipperSpriteAtlas.UNZIP_CLOSE;
+                sprite = ZipperSpriteAtlas.UNZIP_SMALL_CLOSE;
                 spriteFrame = ZipperSpriteAtlas.frameAtProgress(1.0F - tileOpen, sprite);
             } else if (state == ZipperEntity.STATE_TUNNEL) {
-                sprite = ZipperSpriteAtlas.DIMENSION_LOOP;
+                sprite = ZipperSpriteAtlas.DIMENSION_SMALL_LOOP;
                 spriteFrame = ZipperSpriteAtlas.loopFrame(tick + index, partialTicks, sprite, 2);
             } else {
-                sprite = ZipperSpriteAtlas.UNZIP_OPEN;
+                sprite = ZipperSpriteAtlas.UNZIP_SMALL_OPEN;
                 spriteFrame = ZipperSpriteAtlas.frameAtProgress(tileOpen, sprite);
             }
 
             poseStack.pushPose();
             poseStack.translate(cell.u(), cell.v(), 0.0F);
             poseStack.mulPose(Axis.ZP.rotationDegrees(angle));
-            if (closeAge < 0.0F && state == ZipperEntity.STATE_TUNNEL) {
-                ZipperSpriteAtlas.Sprite dimension = ZipperSpriteAtlas.DIMENSION_LOOP;
-                int dimensionFrame = ZipperSpriteAtlas.loopFrame(tick + index, partialTicks, dimension, 1);
-                sprite = ZipperSpriteAtlas.UNZIP_OPEN;
-                spriteFrame = sprite.frameCount() - 1;
-                ZipperSpriteAtlas.drawRegion(ZipperSpriteAtlas.buffer(buffers, dimension), poseStack.last(),
-                        dimension, dimensionFrame, 4.0F, 12.0F,
-                        -1.0F / 12.0F, -0.48F, 1.0F / 12.0F, 0.48F, 0.02F, light);
-                VertexConsumer zipperConsumer = ZipperSpriteAtlas.buffer(buffers, sprite);
-                ZipperSpriteAtlas.draw(zipperConsumer, poseStack.last(), sprite, spriteFrame,
-                        -1.0F / 6.0F, -0.5F, 1.0F / 6.0F, 0.5F, 0.03F, light);
-            } else {
-                VertexConsumer consumer = ZipperSpriteAtlas.buffer(buffers, sprite);
-                ZipperSpriteAtlas.draw(consumer, poseStack.last(), sprite, spriteFrame,
-                        -1.0F / 6.0F, -0.5F, 1.0F / 6.0F, 0.5F, 0.025F, light);
-            }
+            VertexConsumer consumer = ZipperSpriteAtlas.buffer(buffers, sprite);
+            ZipperSpriteAtlas.draw(consumer, poseStack.last(), sprite, spriteFrame,
+                    -0.5F, -0.5F, 0.5F, 0.5F, 0.025F, light);
             poseStack.popPose();
         }
+    }
+
+    private static boolean isThreeBlockLine(List<ZipperEntity.ZipperPathCell> cells) {
+        if (cells.size() != 3) return false;
+        int minU = cells.stream().mapToInt(ZipperEntity.ZipperPathCell::u).min().orElse(0);
+        int maxU = cells.stream().mapToInt(ZipperEntity.ZipperPathCell::u).max().orElse(0);
+        int minV = cells.stream().mapToInt(ZipperEntity.ZipperPathCell::v).min().orElse(0);
+        int maxV = cells.stream().mapToInt(ZipperEntity.ZipperPathCell::v).max().orElse(0);
+        return (minU == maxU && maxV - minV == 2) || (minV == maxV && maxU - minU == 2);
     }
 
     /** Draws a short continuation on each face where a zipper wraps onto a corner. */
@@ -320,7 +319,7 @@ public class ZipperRenderer extends EntityRenderer<ZipperEntity> {
         Direction face = entity.getFace();
         Vec3 normal = new Vec3(face.getStepX(), face.getStepY(), face.getStepZ());
         ZipperSpriteAtlas.Sprite sprite = state == ZipperEntity.STATE_CLOSING
-                ? ZipperSpriteAtlas.UNZIP_CLOSE : ZipperSpriteAtlas.UNZIP_OPEN;
+                ? ZipperSpriteAtlas.UNZIP_SMALL_CLOSE : ZipperSpriteAtlas.UNZIP_SMALL_OPEN;
         int frame = state == ZipperEntity.STATE_CLOSING
                 ? ZipperSpriteAtlas.frameAtProgress(Mth.clamp(age / ZipperEntity.CLOSE_ANIM_TICKS,
                         0.0F, 1.0F), sprite)

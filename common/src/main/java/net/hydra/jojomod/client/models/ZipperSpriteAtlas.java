@@ -12,6 +12,12 @@ import org.joml.Matrix4f;
 
 /** Frame access for the 16x48 Sticky Fingers zipper sprites supplied as PNG/GIF sequences. */
 public final class ZipperSpriteAtlas {
+    public static final Sprite UNZIP_SMALL_OPEN = sprite("zipper_unzip_small_open", 6, 16);
+    public static final Sprite UNZIP_SMALL_CLOSE = sprite("zipper_unzip_small_close", 5, 16);
+    public static final Sprite DIMENSION_SMALL_LOOP = sprite("zipper_dimension_small_loop", 55, 16);
+    public static final Sprite UNZIP_BIG_OPEN = sprite("zipper_unzip_big_open", 8, 48);
+    public static final Sprite UNZIP_BIG_CLOSE = sprite("zipper_unzip_big_close", 8, 48);
+    public static final Sprite DIMENSION_BIG_LOOP = sprite("zipper_dimension_big_loop", 61, 48);
     public static final Sprite UNZIP_OPEN = sprite("zipper_unzip_open", 6);
     public static final Sprite UNZIP_CLOSE = sprite("zipper_unzip_close", 7);
     public static final Sprite DIMENSION_LOOP = sprite("zipper_dimension_loop", 61);
@@ -19,13 +25,15 @@ public final class ZipperSpriteAtlas {
     public static final Sprite STORAGE_CLOSE = sprite("zipper_storage_close", 7);
     public static final Sprite STORAGE_IDLE = sprite("zipper_storage_idle", 1);
 
-    private static final int FRAME_HEIGHT = 48;
-
     private ZipperSpriteAtlas() {}
 
     private static Sprite sprite(String name, int frames) {
+        return sprite(name, frames, 48);
+    }
+
+    private static Sprite sprite(String name, int frames, int frameHeight) {
         return new Sprite(new ResourceLocation(Roundabout.MOD_ID,
-                "textures/entity/sticky_fingers/" + name + ".png"), frames);
+                "textures/entity/sticky_fingers/" + name + ".png"), frames, frameHeight);
     }
 
     public static VertexConsumer buffer(MultiBufferSource buffers, Sprite sprite) {
@@ -53,9 +61,9 @@ public final class ZipperSpriteAtlas {
                                   float x1, float y1, float z, int light) {
         Matrix4f matrix = pose.pose();
         Matrix3f normal = pose.normal();
-        float textureHeight = FRAME_HEIGHT * sprite.frameCount();
-        float vTop = (frame * FRAME_HEIGHT + 0.5F) / textureHeight;
-        float vBottom = ((frame + 1) * FRAME_HEIGHT - 0.5F) / textureHeight;
+        float textureHeight = sprite.frameHeight() * sprite.frameCount();
+        float vTop = (frame * sprite.frameHeight() + 0.5F) / textureHeight;
+        float vBottom = ((frame + 1) * sprite.frameHeight() - 0.5F) / textureHeight;
         float u0 = sourceX0 / 16.0F;
         float u1 = sourceX1 / 16.0F;
         vertex(consumer, matrix, normal, x0, y0, z, u0, vBottom, light);
@@ -75,5 +83,5 @@ public final class ZipperSpriteAtlas {
                 .endVertex();
     }
 
-    public record Sprite(ResourceLocation texture, int frameCount) {}
+    public record Sprite(ResourceLocation texture, int frameCount, int frameHeight) {}
 }
