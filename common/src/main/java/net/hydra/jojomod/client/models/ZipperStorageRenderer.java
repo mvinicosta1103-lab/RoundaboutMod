@@ -1,7 +1,6 @@
 package net.hydra.jojomod.client.models;
 
 import com.mojang.blaze3d.vertex.PoseStack;
-import com.mojang.blaze3d.vertex.VertexConsumer;
 import com.mojang.math.Axis;
 import net.hydra.jojomod.entity.objects.ZipperEntity;
 import net.hydra.jojomod.entity.objects.ZipperStorageEntity;
@@ -18,7 +17,7 @@ import net.minecraft.util.Mth;
 public class ZipperStorageRenderer extends EntityRenderer<ZipperStorageEntity> {
 
     private static final double VIEW_DISTANCE_SQR = 7.0D * 7.0D;
-    private static final float LENGTH = 0.8F;
+    private static final float LENGTH = 1.0F;
 
     public ZipperStorageRenderer(EntityRendererProvider.Context context) {
         super(context);
@@ -33,6 +32,8 @@ public class ZipperStorageRenderer extends EntityRenderer<ZipperStorageEntity> {
     @Override
     public void render(ZipperStorageEntity entity, float yaw, float partialTicks, PoseStack poseStack,
                        MultiBufferSource buffer, int unusedLight) {
+        // Mob storage is represented by the mob outline for its owner. Do not
+        // draw the Unzip surface art hanging off the mob's model.
         if (entity.isMobMode() || entity.getMergedRenderLeader() != entity) {
             return;
         }
@@ -42,8 +43,9 @@ public class ZipperStorageRenderer extends EntityRenderer<ZipperStorageEntity> {
             return;
         }
         int light = LevelRenderer.getLightColor(entity.level(), entity.getFrontPos());
-        // The supplied zipper frames are 16x48 pixels; keep their world-space ratio at 1:3.
-        float baseHalfWidth = LENGTH / 6.0F;
+        // Storage is a single isolated block tile. Use the same one-block auto-tile
+        // footprint as Place Zipper so adjacent storage cannot stretch or merge art.
+        float baseHalfWidth = 0.5F;
         ZipperEntity.MergeRenderLayout layout = entity.getMergeRenderLayout(baseHalfWidth, LENGTH, false);
         float length = layout.length();
         float open = Mth.lerp(partialTicks, entity.getPrevOpenAnim(), entity.getOpenAnim());
@@ -66,21 +68,25 @@ public class ZipperStorageRenderer extends EntityRenderer<ZipperStorageEntity> {
         poseStack.mulPose(Axis.ZP.rotationDegrees(layout.rotationDegrees()));
         poseStack.translate(layout.centerX(), layout.centerY() - length / 2.0F, 0.0F);
 
-        boolean closing = entity.getState() == ZipperEntity.STATE_CLOSING;
-        ZipperSpriteAtlas.Sprite sprite;
-        int frame;
-        if (closing) {
-            sprite = ZipperSpriteAtlas.STORAGE_CLOSE;
-            frame = ZipperSpriteAtlas.frameAtProgress(1.0F - open, sprite);
-        } else if (open > 0.98F) {
-            // Storage uses the updated single-block zipper tile art from Unzip.
-            // It stays an isolated tile and never merges with adjacent storage.
-            sprite = ZipperSpriteAtlas.ZIPPER_TILES_CLOSED;
-            frame = ZipperSpriteAtlas.zipperTileFrame(0);
+        // Use the exact single-block tiles from Unzip in every storage state.
+        // Storage entities are intentionally isolated, so always select the end-cap tile.
+        int frame = ZipperSpriteAtlas.zipperTileFrame(0);
+        ZipperSpriteAtlas.Sprite closed = ZipperSpriteAtlas.ZIPPER_TILES_CLOSED;
+        ZipperSpriteAtlas.Sprite opened = ZipperSpriteAtlas.ZIPPER_TILES_OPEN;
+        if (open <= 0.001F) {
+            ZipperSpriteAtlas.draw(ZipperSpriteAtlas.buffer(buffer, closed), poseStack.last(), closed, frame,
+                    -0.5F, 0.0F, 0.5F, length, 0.025F, light);
+        } else if (open >= 0.999F) {
+            ZipperSpriteAtlas.draw(ZipperSpriteAtlas.buffer(buffer, opened), poseStack.last(), opened, frame,
+                    -0.5F, 0.0F, 0.5F, length, 0.025F, light);
         } else {
-            sprite = ZipperSpriteAtlas.STORAGE_OPEN;
-            frame = ZipperSpriteAtlas.frameAtProgress(open, sprite);
+            int openAlpha = Mth.clamp(Math.round(open * 255.0F), 0, 255);
+            ZipperSpriteAtlas.drawAlpha(ZipperSpriteAtlas.translucentBuffer(buffer, closed), poseStack.last(),
+                    closed, frame, -0.5F, 0.0F, 0.5F, length, 0.024F, light, 255 - openAlpha);
+            ZipperSpriteAtlas.drawAlpha(ZipperSpriteAtlas.translucentBuffer(buffer, opened), poseStack.last(),
+                    opened, frame, -0.5F, 0.0F, 0.5F, length, 0.025F, light, openAlpha);
         }
+        ZipperHardwareModel.render(poseStack, buffer, 0, open, entity.tickCount + partialTicks, light);
         if (open > 0.05F) {
             ZipperSpriteAtlas.Sprite dimension = ZipperSpriteAtlas.DIMENSION_LOOP;
             int dimensionFrame = ZipperSpriteAtlas.loopFrame(entity.tickCount, partialTicks, dimension, 1);
@@ -88,11 +94,6 @@ public class ZipperStorageRenderer extends EntityRenderer<ZipperStorageEntity> {
                     dimension, dimensionFrame, 4.0F, 12.0F, -layout.width() / 4.0F, 0.03F,
                     layout.width() / 4.0F, length - 0.03F, 0.02F, light);
         }
-        VertexConsumer consumer = ZipperSpriteAtlas.buffer(buffer, sprite);
-        ZipperSpriteAtlas.draw(consumer, poseStack.last(), sprite, frame,
-                -layout.width() / 2.0F, 0.0F, layout.width() / 2.0F,
-                length, 0.03F, light);
-
         poseStack.popPose();
     }
 }

@@ -90,6 +90,20 @@ public class PowersStickyFingers extends NewPunchingStand {
     }
 
     @Override
+    public boolean highlightsEntity(Entity entity, Player player) {
+        if (entity instanceof LivingEntity mob && ZipperStorageEntity.isStickyFingersUser(player)) {
+            ZipperStorageEntity storage = ZipperStorageEntity.findMobStorage(mob);
+            if (storage != null && storage.isOwnedBy(player)) return true;
+        }
+        return super.highlightsEntity(entity, player);
+    }
+
+    @Override
+    public int highlightsEntityColor(Entity entity, Player player) {
+        return 0xE6A52B;
+    }
+
+    @Override
     public boolean isStandEnabled() {
         return true;
     }
@@ -313,7 +327,7 @@ public class PowersStickyFingers extends NewPunchingStand {
                 guillotineClient();
             }
             case SKILL_4_CROUCH -> pickupLimbClient();
-            case SKILL_4_GUARD -> { }
+            case SKILL_4_GUARD -> toggleZipMarksClient();
             case SKILL_4_CROUCH_GUARD -> removeTargetedZipperClient();
         }
     }
@@ -454,7 +468,7 @@ public class PowersStickyFingers extends NewPunchingStand {
 
     public static final int TAG_DURATION = 600;
     public static final int TAG_MAX_LEVEL = 4;
-    private static final int PUNCH_HITS_PER_ZIPPER_MARK = 4;
+    private static final int PUNCH_HITS_PER_ZIPPER_MARK = 2;
 
     public static final int ZIPPER_PART_HEAD = 1;
     public static final int ZIPPER_PART_LEFT_ARM = 2;
@@ -805,16 +819,8 @@ public class PowersStickyFingers extends NewPunchingStand {
         return isTagged(target) ? (int) tags.get(target.getUUID())[0] : 0;
     }
 
-    public void addTag(LivingEntity target) {
-        addTag(target, false);
-    }
-
-    public void addFistTag(LivingEntity target) {
-        addTag(target, true);
-    }
-
-    private void addTag(LivingEntity target, boolean force) {
-        if ((!force && !areZipMarksEnabled()) || target == this.self || target instanceof StandEntity) return;
+    private void addTag(LivingEntity target) {
+        if (!areZipMarksEnabled() || target == this.self || target instanceof StandEntity) return;
         long[] tag = tags.computeIfAbsent(target.getUUID(), id -> new long[]{0L, 0L});
         long now = target.level().getGameTime();
         if (tag[1] <= now) {
@@ -899,13 +905,13 @@ public class PowersStickyFingers extends NewPunchingStand {
                 && areZipMarksEnabled() && target instanceof LivingEntity living) {
             // Normal barrage deals its usual damage while building one mark over the
             // complete barrage. Only the separate Sneak Barrage is non-damaging.
-            boolean hit = super.StandRushDamageEntityAttack(target, pow, knockbackStrength, attacker);
+            boolean hit = super.StandRushDamageEntityAttack(target, applyZipModeDamage(attacker, pow), knockbackStrength, attacker);
             if (!this.self.level().isClientSide() && hit && !(target instanceof StandEntity)) {
                 addNormalBarrageMarkProgress(living);
             }
             return hit;
         }
-        return super.StandRushDamageEntityAttack(target, pow, knockbackStrength, attacker);
+        return super.StandRushDamageEntityAttack(target, applyZipModeDamage(attacker, pow), knockbackStrength, attacker);
     }
 
     // Sticky Fingers' launch-punch and zipper-release state.
@@ -946,21 +952,25 @@ public class PowersStickyFingers extends NewPunchingStand {
     private int fistPrimeTicks;
     private int fistPrimeElapsedTicks;
     private int fistImpactTicks;
+    private boolean zipperMarksEnabled;
 
     public boolean areZipMarksEnabled() {
-        return true;
+        return zipperMarksEnabled;
     }
 
-    /** Zipper marks are always passive and no longer trade away combat damage. */
+    /** While Toggle Zip is active, only basic punches and barrages deal reduced damage. */
     public static float applyZipModeDamage(Entity attacker, float damage) {
+        if (attacker instanceof net.hydra.jojomod.event.powers.StandUser standUser
+                && standUser.roundabout$getStandPowers() instanceof PowersStickyFingers powers
+                && powers.areZipMarksEnabled()) {
+            return damage * 0.10F;
+        }
         return damage;
     }
 
     private void toggleZipMarksClient() {
-        if (!(this.self instanceof net.hydra.jojomod.event.powers.StandUser standUser)) return;
-        boolean enabled = !standUser.roundabout$getUniqueStandModeToggle();
-        standUser.roundabout$setUniqueStandModeToggle(enabled);
-        if (!enabled) clearClientTagLevels();
+        zipperMarksEnabled = !zipperMarksEnabled;
+        if (!zipperMarksEnabled) clearClientTagLevels();
         this.tryPowerPacket(ZIPPER_TOGGLE_MARKS);
     }
 
@@ -1587,8 +1597,12 @@ public class PowersStickyFingers extends NewPunchingStand {
         this.setAttackTimeMax(SNEAK_BARRAGE_DURATION_TICKS);
         this.setActivePower(SNEAK_ZIPPER_BARRAGE);
         this.poseStand(OffsetIndex.ATTACK);
-        this.animateStand(StandEntity.KICK_BARRAGE_WINDUP);
-        this.playBarrageCrySound();
+        this.animateStand(StandEntity.BARRAGE_CHARGE);
+        this.playBarrageChargeSound();
+    }
+
+    private int getSneakBarrageWindupTicks() {
+        return Math.max(SNEAK_BARRAGE_WINDUP_TICKS, this.getBarrageWindup() / 2);
     }
 
     private void tickSneakZipperBarrage() {
@@ -1596,15 +1610,16 @@ public class PowersStickyFingers extends NewPunchingStand {
             tickDazedMobs();
             return;
         }
-        if (!this.self.isCrouching()
-                || (this.self instanceof StandUser user && !user.roundabout$isGuardInput())) {
+        // Once the crouch barrage starts, releasing crouch must not cut off its
+        // charge/sequence. Releasing the held barrage input still cancels it.
+        if (this.self instanceof StandUser user && !user.roundabout$isGuardInput()) {
             stopSneakZipperBarrage();
             tickDazedMobs();
             return;
         }
         if (this.self.level().isClientSide()) {
             sneakBarrageTicks++;
-            if (sneakBarrageTicks == SNEAK_BARRAGE_WINDUP_TICKS) {
+            if (sneakBarrageTicks == getSneakBarrageWindupTicks()) {
                 this.animateStand(StandEntity.BARRAGE);
             }
             if (sneakBarrageTicks >= SNEAK_BARRAGE_DURATION_TICKS) {
@@ -1614,10 +1629,10 @@ public class PowersStickyFingers extends NewPunchingStand {
         }
 
         sneakBarrageTicks++;
-        if (sneakBarrageTicks == SNEAK_BARRAGE_WINDUP_TICKS) {
+        if (sneakBarrageTicks == getSneakBarrageWindupTicks()) {
             this.animateStand(StandEntity.BARRAGE);
         }
-        if (sneakBarrageTicks >= SNEAK_BARRAGE_WINDUP_TICKS) {
+        if (sneakBarrageTicks >= getSneakBarrageWindupTicks()) {
             LivingEntity target = findSneakBarrageTarget();
             if (target != null) {
                 // Keep the standard Sticky Fingers barrage hit rhythm and SFX/VFX,
@@ -1625,7 +1640,7 @@ public class PowersStickyFingers extends NewPunchingStand {
                 this.hitParticles(target);
                 this.playBarrageNoise(sneakBarrageTicks, target);
 
-                if (sneakBarrageTicks == SNEAK_BARRAGE_WINDUP_TICKS) {
+                if (sneakBarrageTicks == getSneakBarrageWindupTicks()) {
                     sneakBarrageTargetId = target.getId();
                     addTag(target);
                     Vec3 push = target.position().subtract(this.self.position()).multiply(1.0D, 0.0D, 1.0D);
@@ -1846,7 +1861,6 @@ public class PowersStickyFingers extends NewPunchingStand {
             double distance = target.position().add(0.0D, target.getBbHeight() * 0.5D, 0.0D).distanceTo(center);
             if (distance > blastRadius) continue;
             float damage = (float) (2.0D + 6.0D * (1.0D - distance / blastRadius));
-            damage = applyZipModeDamage(this.self, damage);
             target.hurt(ModDamageTypes.of(serverLevel, ModDamageTypes.EXPLOSIVE_STAND, this.self), damage);
             Vec3 knockback = target.position().subtract(center).normalize();
             target.setDeltaMovement(target.getDeltaMovement().add(knockback.x * 0.55D, 0.35D,
@@ -1880,11 +1894,10 @@ public class PowersStickyFingers extends NewPunchingStand {
         Entity target = MainUtil.rayCastEntity(this.self, STORE_MOB_RANGE);
         if (target instanceof LivingEntity mob && !(target instanceof StandEntity)) {
             ZipperStorageEntity existingStorage = level.getEntitiesOfClass(ZipperStorageEntity.class,
-                            mob.getBoundingBox().inflate(3.0D), zipper -> zipper.storesItemFor(mob))
+                            mob.getBoundingBox().inflate(3.0D), zipper -> zipper.hasStorageFor(mob))
                     .stream().findFirst().orElse(null);
             if (existingStorage != null && this.self instanceof Player player) {
                 existingStorage.returnMobItemTo(player, mob);
-                removeTag(mob);
                 return;
             }
             if (isTagged(mob)) {
@@ -1922,16 +1935,13 @@ public class PowersStickyFingers extends NewPunchingStand {
 
     private void stuffMob(Level level, LivingEntity mob) {
         ItemStack held = this.self.getMainHandItem();
-        if (held.isEmpty()) {
-            return;
-        }
         boolean full = !level.getEntitiesOfClass(ZipperStorageEntity.class, mob.getBoundingBox().inflate(1.5D),
-                zipper -> zipper.isMobMode() && mob.getUUID().equals(zipper.getMobUUID())).isEmpty();
+                zipper -> zipper.hasStorageFor(mob)).isEmpty();
         if (full) {
             return;
         }
         ItemStack stuffed = held.copy();
-        this.self.setItemInHand(InteractionHand.MAIN_HAND, ItemStack.EMPTY);
+        if (!stuffed.isEmpty()) this.self.setItemInHand(InteractionHand.MAIN_HAND, ItemStack.EMPTY);
         ZipperStorageEntity zipper = ZipperStorageEntity.createForMob(level, this.self, mob, stuffed);
         level.addFreshEntity(zipper);
         level.playSound(null, mob.blockPosition(), ModSounds.SF_ZIPPER_BREAK_EVENT,
@@ -2019,9 +2029,10 @@ public class PowersStickyFingers extends NewPunchingStand {
                 fistPrimeTicks = 0;
                 launchFist(false);
             }
-            // Clear the active skill without resetting the impact animation we just started.
+            // Clear the active skill but keep the stand in its launch pose until the
+            // impact animation finishes; snapping to FOLLOW here made the fist appear
+            // to launch only after Sticky Fingers had already returned to the player.
             this.setActivePower(PowerIndex.NONE);
-            this.poseStand(OffsetIndex.FOLLOW);
         } else if (move == ZIPPER_FIST_FIRE_PULL) {
             if (fistPrimed) {
                 fistPrimed = false;
@@ -2029,7 +2040,6 @@ public class PowersStickyFingers extends NewPunchingStand {
                 launchFist(true);
             }
             this.setActivePower(PowerIndex.NONE);
-            this.poseStand(OffsetIndex.FOLLOW);
         } else if (move == ZIPPER_FIST_CANCEL) {
             fistPrimed = false;
             fistPrimeTicks = 0;
@@ -2072,7 +2082,8 @@ public class PowersStickyFingers extends NewPunchingStand {
         } else if (move == ZIPPER_HIDDEN_MODE) {
             setHiddenFistMode(!hiddenFistMode);
         } else if (move == ZIPPER_TOGGLE_MARKS) {
-            // Kept as a no-op for old clients/key packets. Mark gain is passive now.
+            zipperMarksEnabled = !zipperMarksEnabled;
+            if (!zipperMarksEnabled) clearAllTags();
         } else if (move == SNEAK_ZIPPER_BARRAGE) {
             startSneakZipperBarrage();
         }
@@ -2547,7 +2558,8 @@ public class PowersStickyFingers extends NewPunchingStand {
                 }
             }
         } else if (isValidGuillotineTarget(target) && targetStayedInChop) {
-            target.hurt(ModDamageTypes.of(target.level(), ModDamageTypes.STAND, this.self), 9.0F);
+            target.hurt(ModDamageTypes.of(target.level(), ModDamageTypes.STAND, this.self),
+                    target instanceof Player ? 4.5F : 15.0F);
             target.addEffect(new MobEffectInstance(net.hydra.jojomod.event.ModEffects.BLEED,
                     GUILLOTINE_BLEED_TICKS, GUILLOTINE_BLEED_LEVEL - 1));
         }
@@ -2563,6 +2575,9 @@ public class PowersStickyFingers extends NewPunchingStand {
         guillotineBlockPos = null;
         guillotineBlockState = null;
         this.setPowerNone();
+        // Guillotine is a standalone skill, not a punch cooldown. Leave the
+        // normal attack ready so the player does not need to tap Guard first.
+        this.setAttackTime(this.getAttackTimeMax());
         if (getAnimation() == StickyFingersEntity.GUILLOTINE_PUNCH
                 || getAnimation() == StickyFingersEntity.GUILLOTINE_CHOP
                 || getAnimation() == StickyFingersEntity.GUILLOTINE_FULL) {
@@ -2768,13 +2783,6 @@ public class PowersStickyFingers extends NewPunchingStand {
         }
         if (!this.self.level().isClientSide() && guillotineTarget != null) {
             if (isValidGuillotineTarget(guillotineTarget) && this.getStandEntity(this.self) != null) {
-                if (!guillotineFromBlock) {
-                    guillotineTarget.setPos(guillotineTargetPosition.x,
-                            guillotineTargetPosition.y, guillotineTargetPosition.z);
-                    guillotineTarget.setDeltaMovement(Vec3.ZERO);
-                    guillotineTarget.hurtMarked = true;
-                    if (guillotineTarget instanceof Mob mob) mob.getNavigation().stop();
-                }
                 StandEntity stand = this.getStandEntity(this.self);
                 if (stand != null && guillotineStandPosition != null) {
                     Vec3 offset = guillotineStandPosition.subtract(stand.position());
@@ -2807,6 +2815,8 @@ public class PowersStickyFingers extends NewPunchingStand {
                 guillotineFromBlock = false;
                 guillotineBlockPos = null;
                 guillotineBlockState = null;
+                this.setPowerNone();
+                this.setAttackTime(this.getAttackTimeMax());
                 this.animateStand(StandEntity.IDLE);
                 this.poseStand(OffsetIndex.FOLLOW);
             }
@@ -2881,9 +2891,13 @@ public class PowersStickyFingers extends NewPunchingStand {
         if (guarding && sneaking) {
             setSkillIcon(context, x, y, 4, StandIcons.STICKY_FINGERS_UNZIP_SKILL,
                     PowerIndex.SKILL_4_CROUCH_GUARD);
-        } else if (!guarding && sneaking) {
+        } else if (guarding) {
+            setSkillIcon(context, x, y, 4, this.areZipMarksEnabled()
+                    ? StandIcons.STICKY_FINGERS_ZIP_TOGGLE_ON
+                    : StandIcons.STICKY_FINGERS_ZIP_TOGGLE_OFF, PowerIndex.SKILL_4_GUARD);
+        } else if (sneaking) {
             setSkillIcon(context, x, y, 4, StandIcons.STICKY_FINGERS_LIMB_GRAFT, PowerIndex.SKILL_4_SNEAK);
-        } else if (!guarding) {
+        } else {
             setSkillIcon(context, x, y, 4, StandIcons.STICKY_FINGERS_GUILLOTINE, PowerIndex.SKILL_4);
         }
     }
@@ -2936,6 +2950,11 @@ public class PowersStickyFingers extends NewPunchingStand {
                 4, level, bypass));
         list.add(drawSingleGUIIcon(context, 18, c6, r0, 0, "ability.roundabout.zipper_reattach",
                 "instruction.roundabout.press_skill_crouch", StandIcons.STICKY_FINGERS_LIMB_GRAFT,
+                4, level, bypass));
+        list.add(drawSingleGUIIcon(context, 18, c6, r1, 0, "ability.roundabout.zipper_toggle",
+                "instruction.roundabout.press_skill_block", this.areZipMarksEnabled()
+                        ? StandIcons.STICKY_FINGERS_ZIP_TOGGLE_ON
+                        : StandIcons.STICKY_FINGERS_ZIP_TOGGLE_OFF,
                 4, level, bypass));
         return list;
     }

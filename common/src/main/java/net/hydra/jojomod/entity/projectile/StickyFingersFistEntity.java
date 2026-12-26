@@ -114,11 +114,10 @@ public class StickyFingersFistEntity extends ThrowableItemProjectile {
                 && owner instanceof LivingEntity attacker) {
             float baseDamage = living instanceof Player ? 2.0F : 7.0F;
             boolean damaged = living.hurt(this.damageSources().thrown(this, attacker),
-                    PowersStickyFingers.applyZipModeDamage(attacker, baseDamage));
+                    baseDamage);
             if (damaged) {
                 if (attacker instanceof StandUser standUser
                         && standUser.roundabout$getStandPowers() instanceof PowersStickyFingers powers) {
-                    powers.addFistTag(living);
                     powers.applyConfiguredAttackDismemberment(living);
                 }
                 Vec3 impulse;

@@ -16,6 +16,9 @@ import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.ListTag;
 import net.minecraft.nbt.Tag;
 import net.minecraft.network.chat.Component;
+import net.minecraft.network.syncher.EntityDataAccessor;
+import net.minecraft.network.syncher.EntityDataSerializers;
+import net.minecraft.network.syncher.SynchedEntityData;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.sounds.SoundEvents;
@@ -54,6 +57,11 @@ import java.util.UUID;
 
 public class ZipperStorageEntity extends ZipperEntity {
 
+    private static final EntityDataAccessor<Boolean> MOB_MODE_DATA = SynchedEntityData.defineId(
+            ZipperStorageEntity.class, EntityDataSerializers.BOOLEAN);
+    private static final EntityDataAccessor<java.util.Optional<UUID>> MOB_UUID_DATA = SynchedEntityData.defineId(
+            ZipperStorageEntity.class, EntityDataSerializers.OPTIONAL_UUID);
+
     public static final int MOB_ITEM_LIFE = 600;
 
     public static final float SIZE = 1.0F;
@@ -74,6 +82,20 @@ public class ZipperStorageEntity extends ZipperEntity {
         super(type, level);
     }
 
+    @Override
+    protected void defineSynchedData() {
+        super.defineSynchedData();
+        this.entityData.define(MOB_MODE_DATA, false);
+        this.entityData.define(MOB_UUID_DATA, java.util.Optional.empty());
+    }
+
+    @Override
+    public void onSyncedDataUpdated(EntityDataAccessor<?> key) {
+        super.onSyncedDataUpdated(key);
+        if (MOB_MODE_DATA.equals(key)) mobMode = this.entityData.get(MOB_MODE_DATA);
+        if (MOB_UUID_DATA.equals(key)) mobUUID = this.entityData.get(MOB_UUID_DATA).orElse(null);
+    }
+
     public static ZipperStorageEntity createForBlock(Level level, LivingEntity owner, BlockPos anchor, Direction face) {
         ZipperStorageEntity zipper = new ZipperStorageEntity(ModEntities.ZIPPER_STORAGE, level);
         zipper.setup(owner, anchor, face, anchor.getY(), true);
@@ -85,9 +107,15 @@ public class ZipperStorageEntity extends ZipperEntity {
         ZipperStorageEntity zipper = new ZipperStorageEntity(ModEntities.ZIPPER_STORAGE, level);
         zipper.mobMode = true;
         zipper.mobUUID = mob.getUUID();
-        zipper.container.setItem(0, stack);
-        zipper.setup(owner, mob.blockPosition(), Direction.NORTH, mob.blockPosition().getY(), true);
-        zipper.setPos(mob.getX(), mob.getY() + mob.getBbHeight() * 0.3D, mob.getZ());
+        zipper.entityData.set(MOB_MODE_DATA, true);
+        zipper.entityData.set(MOB_UUID_DATA, java.util.Optional.of(mob.getUUID()));
+        if (!stack.isEmpty()) zipper.container.setItem(0, stack);
+        Direction face = Direction.getNearest(owner.getX() - mob.getX(), 0.0D, owner.getZ() - mob.getZ());
+        zipper.setup(owner, mob.blockPosition(), face, mob.blockPosition().getY(), true);
+        double surfaceOffset = mob.getBbWidth() * 0.5D + 0.04D;
+        zipper.setPos(mob.getX() + face.getStepX() * surfaceOffset,
+                mob.getY() + mob.getBbHeight() * 0.32D,
+                mob.getZ() + face.getStepZ() * surfaceOffset);
         zipper.setState(STATE_STORAGE);
         return zipper;
     }
@@ -110,16 +138,77 @@ public class ZipperStorageEntity extends ZipperEntity {
         return mobMode && mobUUID != null && mobUUID.equals(mob.getUUID()) && !container.getItem(0).isEmpty();
     }
 
+    public boolean hasStorageFor(LivingEntity mob) {
+        return mob != null && mob.isAlive() && mobMode && mobUUID != null
+                && mobUUID.equals(mob.getUUID()) && !isRemoved();
+    }
+
+    public boolean isOwnedBy(Player player) {
+        return player != null && player.getUUID().equals(getOwnerUUID());
+    }
+
+    private boolean isMobStorageActive() {
+        if (!mobMode || mobUUID == null || isRemoved()) return false;
+        if (this.level().isClientSide()) return true;
+        Entity mob = this.level() instanceof ServerLevel serverLevel ? serverLevel.getEntity(mobUUID) : null;
+        return mob instanceof LivingEntity living && living.isAlive();
+    }
+
+    public static ZipperStorageEntity findMobStorage(LivingEntity mob) {
+        if (mob == null) return null;
+        return mob.level().getEntitiesOfClass(ZipperStorageEntity.class, mob.getBoundingBox().inflate(2.0D),
+                        zipper -> zipper.hasStorageFor(mob))
+                .stream().findFirst().orElse(null);
+    }
+
+    public boolean openMobInventory(ServerPlayer player, LivingEntity mob) {
+        if (this.level().isClientSide() || !hasStorageFor(mob)
+                || !isOwnedBy(player) || !isStickyFingersUser(player)) return false;
+        player.openMenu(new SimpleMenuProvider(
+                (id, inventory, viewer) -> createMobStorageMenu(id, inventory, container, this),
+                Component.translatable("roundabout.zipper_storage.mob_title")));
+        return true;
+    }
+
+    private static ChestMenu createMobStorageMenu(int id, net.minecraft.world.entity.player.Inventory inventory,
+                                                   SimpleContainer storage, ZipperStorageEntity zipper) {
+        ChestMenu menu = new ChestMenu(MenuType.GENERIC_9x1, id, inventory, storage, 1);
+        Slot storageSlot = menu.slots.get(0);
+        menu.slots.set(0, new Slot(storage, 0, storageSlot.x, storageSlot.y) {
+            @Override public boolean mayPlace(ItemStack stack) { return zipper.isMobStorageActive(); }
+            @Override public boolean mayPickup(Player viewer) { return zipper.isMobStorageActive(); }
+        });
+        // Vanilla has no one-slot chest menu. Keep the normal one-row layout but
+        // expose only slot 0; the other eight slots cannot hold or remove items.
+        for (int slotIndex = 1; slotIndex < 9; slotIndex++) {
+            Slot oldSlot = menu.slots.get(slotIndex);
+            menu.slots.set(slotIndex, new Slot(storage, slotIndex, oldSlot.x, oldSlot.y) {
+                @Override public boolean mayPlace(ItemStack stack) { return false; }
+                @Override public boolean mayPickup(Player viewer) { return false; }
+            });
+        }
+        return menu;
+    }
+
+    /** Transfers the mob zipper's one stack to or from the player's main hand. */
     public boolean returnMobItemTo(Player player, LivingEntity mob) {
-        if (this.level().isClientSide() || !storesItemFor(mob)) return false;
-        ItemStack returned = container.removeItemNoUpdate(0);
-        if (!player.getInventory().add(returned)) {
-            popStack(mob.position(), returned);
+        if (this.level().isClientSide() || !hasStorageFor(mob) || !(player instanceof ServerPlayer)) return false;
+        ItemStack stored = container.getItem(0);
+        ItemStack held = player.getMainHandItem();
+        if (stored.isEmpty()) {
+            if (held.isEmpty()) return false;
+            container.setItem(0, held.copy());
+            player.setItemInHand(InteractionHand.MAIN_HAND, ItemStack.EMPTY);
+            mobTicks = 0;
+        } else {
+            if (!held.isEmpty()) return false;
+            ItemStack returned = container.removeItemNoUpdate(0);
+            if (!player.getInventory().add(returned)) popStack(mob.position(), returned);
+            mobTicks = 0;
         }
         sparks(mob.position().add(0.0D, mob.getBbHeight() * 0.5D, 0.0D), 12);
         this.level().playSound(null, mob.blockPosition(), SoundEvents.ARMOR_EQUIP_CHAIN,
                 SoundSource.PLAYERS, 1.0F, 1.35F);
-        this.discard();
         return true;
     }
 
@@ -226,7 +315,7 @@ public class ZipperStorageEntity extends ZipperEntity {
         }
     }
 
-    /** Keeps old 45/54-slot zippers compatible while enforcing the new 40-slot cap. */
+    /** Returns items from older multi-row saves to the player before opening the one-row menu. */
     private static void returnOverflowToPlayer(SimpleContainer storage, ServerPlayer player) {
         for (int slot = ZipperStorageData.USABLE_SLOTS; slot < storage.getContainerSize(); slot++) {
             ItemStack stored = storage.getItem(slot);
@@ -240,26 +329,7 @@ public class ZipperStorageEntity extends ZipperEntity {
 
     private static ChestMenu createStorageMenu(int id, net.minecraft.world.entity.player.Inventory inventory,
                                                 SimpleContainer storage) {
-        ChestMenu menu = new ChestMenu(MenuType.GENERIC_9x5, id, inventory, storage, 5);
-        // A five-row chest provides 45 visual slots. Reserve the last five so the
-        // personal Ender Chest-like storage has exactly 40 usable item slots.
-        for (int slotIndex = 40; slotIndex < 45; slotIndex++) {
-            Slot oldSlot = menu.slots.get(slotIndex);
-            int x = oldSlot.x;
-            int y = oldSlot.y;
-            menu.slots.set(slotIndex, new Slot(storage, slotIndex, x, y) {
-                @Override
-                public boolean mayPlace(ItemStack stack) {
-                    return false;
-                }
-
-                @Override
-                public boolean mayPickup(Player player) {
-                    return false;
-                }
-            });
-        }
-        return menu;
+        return new ChestMenu(MenuType.GENERIC_9x1, id, inventory, storage, 1);
     }
 
     @Override
@@ -274,6 +344,7 @@ public class ZipperStorageEntity extends ZipperEntity {
         if (attacker instanceof Player || source.getDirectEntity() instanceof Projectile) {
             sparks(this.position().add(0, 0.5D, 0), 12);
             this.level().playSound(null, this.blockPosition(), SoundEvents.SHEEP_SHEAR, SoundSource.BLOCKS, 1.0F, 1.2F);
+            spillBlockStorage();
             this.discard();
             return true;
         }
@@ -292,8 +363,23 @@ public class ZipperStorageEntity extends ZipperEntity {
         }
         tickViewers();
         if (this.tickCount % 10 == 0 && this.level().getBlockState(anchor).isAir()) {
+            spillBlockStorage();
             this.discard();
         }
+    }
+
+    /** Drops and clears the owner's persistent Ender Chest-like zipper storage. */
+    public void spillBlockStorage() {
+        if (mobMode || !(this.level() instanceof ServerLevel serverLevel)) return;
+        UUID ownerId = getOwnerUUID();
+        if (ownerId == null) return;
+        SimpleContainer storage = ZipperStorageData.get(serverLevel).getContainer(ownerId, ZipperStorageData.SLOTS);
+        Vec3 dropAt = this.position().add(0.0D, 0.35D, 0.0D);
+        for (int slot = 0; slot < storage.getContainerSize(); slot++) {
+            ItemStack stack = storage.removeItemNoUpdate(slot);
+            if (!stack.isEmpty()) popStack(dropAt, stack);
+        }
+        storage.setChanged();
     }
 
     private void tickViewers() {
@@ -328,7 +414,7 @@ public class ZipperStorageEntity extends ZipperEntity {
         this.setPos(mob.getX(), mob.getY() + mob.getBbHeight() * 0.3D, mob.getZ());
         ItemStack stack = container.getItem(0);
         if (stack.isEmpty()) {
-            finishMob(mob);
+            mobTicks = 0;
             return;
         }
         if (applyItemEffects(mob, stack)) {
@@ -439,6 +525,8 @@ public class ZipperStorageEntity extends ZipperEntity {
         if (tag.hasUUID("mobUUID")) {
             mobUUID = tag.getUUID("mobUUID");
         }
+        this.entityData.set(MOB_MODE_DATA, mobMode);
+        this.entityData.set(MOB_UUID_DATA, java.util.Optional.ofNullable(mobUUID));
         container.fromTag(tag.getList("items", Tag.TAG_COMPOUND));
     }
 

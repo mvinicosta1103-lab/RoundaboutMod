@@ -1449,7 +1449,7 @@
   "ability.roundabout.zipper_hidden_fist.desc": "Bloqueio + Habilidade 3 alterna o modo oculto do Sticky Fingers. O lançamento do punho continua disponível enquanto o stand está oculto.",
 
   "ability.roundabout.zipper_toggle": "Marcas de Zíper Passivas",
-  "ability.roundabout.zipper_toggle.desc": "Os ataques do Sticky Fingers acumulam até quatro marcas de zíper. Agachado, segure Bloquear e clique em Ataque para uma barragem rápida, sem dano e com a duração normal. Ela acumula duas marcas no alvo e o repele.",
+  "ability.roundabout.zipper_toggle.desc": "Bloqueio + Habilidade 4 alterna as marcas de zíper. Ativado, somente socos e barragens acumulam marcas; são necessários dois socos por marca e uma barragem completa gera uma. O dano desses ataques é reduzido em 90%. Habilidades não geram marcas e blocos não podem recebê-las.",
   "ability.roundabout.zipper_fist": "Punho de Zíper",
   "ability.roundabout.zipper_fist.desc": "Pressione Habilidade 2 para preparar o punho. Clique esquerdo lança um soco em projétil com repulsão; clique direito cancela. Pressione Habilidade 2 novamente enquanto prepara para lançar a versão que puxa o alvo. Acertar um alvo acumula marcas de zíper. Se o punho prender em um bloco, pressione Habilidade 3 para ser puxado até ele; sofrer dano interrompe o puxão.",
   "ability.roundabout.zipper_release": "Unzip Body",
@@ -1499,6 +1499,7 @@
   "ability.roundabout.zipper_reel.desc": "Agachar + Habilidade 3 coloca um zíper no chão ou parede mirada. Toque ou clique nele para deslizar por uma superfície sólida. Agache ou use Agachar + Habilidade 3 novamente para soltar.",
   "ability.roundabout.zipper_auto_unzip": "Configuração do Unzip automático",
   "ability.roundabout.zipper_auto_unzip.desc": "Agache, segure Bloquear e pressione Habilidade 2 para configurar quais partes os ataques do Sticky Fingers removem dos alvos enquanto a Marcação de Zíper estiver ativada. Isso afeta somente os alvos, não você.",
+  "roundabout.zipper_storage.mob_title": "Armazenamento do zíper no mob",
   "instruction.roundabout.right_click": "Clique com o botão direito",
   "ability.roundabout.zipper_self_unzip": "Troca de membros",
   "ability.roundabout.zipper_self_unzip.desc": "Agachar + Habilidade 4 mira em um membro caído para restaurar ou trocar um braço ou perna ausente. Recolocar um membro reduz um nível de Sangramento.",

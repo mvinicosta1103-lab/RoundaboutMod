@@ -205,22 +205,39 @@ public class ZipperSpaceBlockEntity extends BlockEntity {
                     : face == Direction.DOWN ? mouth.getY() - entity.getBbHeight() : mouth.getY();
             double z = mouth.getZ() + 0.5D + face.getStepZ() * (entity.getBbWidth() * 0.5D + 0.2D);
 
-            // If the mouth itself is obstructed, move the entity upward until its
-            // full bounding box is clear. Never leave it in the block being restored.
+            // Search around the mouth first. A failed collision check must not
+            // punt the entity several blocks upward as the old fallback did.
             Vec3 baseDestination = new Vec3(x, y, z);
-            Vec3 destination = baseDestination.add(0.0D, 4.0D, 0.0D);
-            for (int up = 0; up <= 4; up++) {
-                Vec3 candidate = baseDestination.add(0.0D, up, 0.0D);
-                AABB candidateBox = entity.getBoundingBox().move(candidate.subtract(entity.position()));
-                if (level.noCollision(entity, candidateBox)) {
-                    destination = candidate;
-                    break;
+            Vec3 normal = new Vec3(face.getStepX(), face.getStepY(), face.getStepZ());
+            Vec3 side = face.getAxis() == Direction.Axis.X ? new Vec3(0.0D, 0.0D, 1.0D)
+                    : new Vec3(1.0D, 0.0D, 0.0D);
+            Vec3 destination = baseDestination;
+            boolean foundSafeExit = false;
+            double[] outwardOffsets = {0.0D, 0.35D, 0.7D, 1.0D};
+            double[] sideOffsets = {0.0D, -0.45D, 0.45D, -0.9D, 0.9D};
+            double[] upwardOffsets = {0.0D, 0.25D, 0.5D, 0.85D, 1.2D};
+            for (double up : upwardOffsets) {
+                for (double outward : outwardOffsets) {
+                    for (double lateral : sideOffsets) {
+                        Vec3 candidate = baseDestination.add(normal.scale(outward))
+                                .add(side.scale(lateral)).add(0.0D, up, 0.0D);
+                        AABB candidateBox = entity.getBoundingBox().move(candidate.subtract(entity.position()));
+                        if (level.noCollision(entity, candidateBox)) {
+                            destination = candidate;
+                            foundSafeExit = true;
+                            break;
+                        }
+                    }
+                    if (foundSafeExit) break;
                 }
+                if (foundSafeExit) break;
             }
 
             if (entity instanceof LivingEntity living) {
                 if (living instanceof IStickyFingersDismemberment zipperState) {
+                    boolean wasInZipperDimension = zipperState.roundabout$isInZipperDimension();
                     zipperState.roundabout$setInZipperDimension(false);
+                    if (wasInZipperDimension) living.setInvisible(false);
                 }
                 if (!(living instanceof StandEntity)) {
                     living.setNoGravity(false);
@@ -229,9 +246,12 @@ public class ZipperSpaceBlockEntity extends BlockEntity {
                 }
             }
             entity.teleportTo(destination.x, destination.y, destination.z);
-            if (!(entity instanceof StandEntity)) entity.setNoGravity(false);
-            entity.setDeltaMovement(face.getStepX() * 0.35D, Math.min(-0.08D, face.getStepY() * 0.35D),
-                    face.getStepZ() * 0.35D);
+            if (!(entity instanceof StandEntity)) {
+                entity.setNoGravity(false);
+                entity.noPhysics = false;
+            }
+            entity.setDeltaMovement(face.getStepX() * 0.08D, face.getStepY() * 0.08D,
+                    face.getStepZ() * 0.08D);
             entity.hurtMarked = true;
         }
     }

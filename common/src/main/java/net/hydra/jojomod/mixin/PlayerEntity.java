@@ -11,6 +11,7 @@ import net.hydra.jojomod.client.ClientNetworking;
 import net.hydra.jojomod.client.ClientUtil;
 import net.hydra.jojomod.client.GERNetherIllusionHelper;
 import net.hydra.jojomod.entity.SilverChariotMountEntity;
+import net.hydra.jojomod.entity.objects.ZipperStorageEntity;
 import net.hydra.jojomod.entity.pathfinding.AnubisPossessorEntity;
 import net.hydra.jojomod.entity.stand.BlackSabbathEntity;
 import net.hydra.jojomod.entity.stand.FollowingStandEntity;
@@ -44,6 +45,7 @@ import net.minecraft.network.syncher.EntityDataSerializers;
 import net.minecraft.network.syncher.SynchedEntityData;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.sounds.SoundEvent;
 import net.minecraft.sounds.SoundEvents;
 import net.minecraft.sounds.SoundSource;
@@ -2292,6 +2294,18 @@ public abstract class PlayerEntity extends LivingEntity implements IPlayerEntity
     @Inject(method = "interactOn(Lnet/minecraft/world/entity/Entity;Lnet/minecraft/world/InteractionHand;)Lnet/minecraft/world/InteractionResult;", at=@At("HEAD"), cancellable = true)
     private void roundabout$interactOn(Entity target, InteractionHand hand,
                                        CallbackInfoReturnable<InteractionResult> cir) {
+        Player interactionPlayer = (Player) (Object) this;
+        if (hand == InteractionHand.MAIN_HAND && target instanceof LivingEntity livingTarget
+                && ZipperStorageEntity.isStickyFingersUser(interactionPlayer)) {
+            ZipperStorageEntity storage = ZipperStorageEntity.findMobStorage(livingTarget);
+            if (storage != null && storage.isOwnedBy(interactionPlayer)) {
+                if (interactionPlayer instanceof ServerPlayer serverPlayer) {
+                    storage.openMobInventory(serverPlayer, livingTarget);
+                }
+                cir.setReturnValue(InteractionResult.sidedSuccess(interactionPlayer.level().isClientSide()));
+                return;
+            }
+        }
         if (PowersStickyFingers.hasBothArmsRemoved((Player) (Object) this)) {
             cir.setReturnValue(InteractionResult.FAIL);
             return;

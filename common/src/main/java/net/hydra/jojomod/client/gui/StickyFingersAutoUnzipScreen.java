@@ -93,7 +93,9 @@ public final class StickyFingersAutoUnzipScreen extends Screen implements NoCanc
         g.drawCenteredString(font, Component.translatable("gui.roundabout.sticky_fingers_unzip.auto_subtitle"),
                 width / 2, top + 16, 0xFFA0A0A0);
         super.render(g, mouseX, mouseY, partialTick);
-        boolean zipMode = minecraft.player instanceof StandUser user && user.roundabout$getUniqueStandModeToggle();
+        boolean zipMode = minecraft.player instanceof StandUser user
+                && user.roundabout$getStandPowers() instanceof PowersStickyFingers powers
+                && powers.areZipMarksEnabled();
         g.drawCenteredString(font, Component.translatable(zipMode
                         ? "gui.roundabout.sticky_fingers_unzip.auto_zip_on"
                         : "gui.roundabout.sticky_fingers_unzip.auto_zip_off"),
